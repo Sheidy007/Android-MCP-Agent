@@ -30,10 +30,51 @@ jobs:
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
       - name: Build APK
         run: bash build.sh
-      - name: Verify APK signature
-        run: '"$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose app/build/outputs/apk/debug/app-debug.apk'
+      - name: Sign APK with persistent certificate
+        id: sign
+        env:
+          ANDROID_SIGNING_CONFIG: ${{ secrets.ANDROID_SIGNING_CONFIG }}
+        run: |
+          python3 - <<'PY'
+          import base64, json, os, pathlib, re, subprocess, tempfile
+          expected = "9b00abe24b4c2ad3878d4c814b88828067d2bce09245cb6f06f00ca63c864fd7"
+          apk = pathlib.Path("app/build/outputs/apk/debug/app-debug.apk")
+          signer = pathlib.Path(os.environ["ANDROID_HOME"]) / "build-tools/35.0.0/apksigner"
+          config = os.environ.pop("ANDROID_SIGNING_CONFIG", "")
+          out = pathlib.Path(os.environ["GITHUB_OUTPUT"])
+          if config:
+              cfg = json.loads(config)
+              with tempfile.TemporaryDirectory() as td:
+                  ks = pathlib.Path(td) / "signing.p12"
+                  ks.write_bytes(base64.b64decode(cfg["keystore_b64"], validate=True))
+                  ks.chmod(0o600)
+                  env = dict(os.environ, APK_KEY_PASSWORD=cfg["password"])
+                  signed = apk.with_name("Android-MCP-Agent.apk")
+                  subprocess.run([str(signer), "sign", "--ks", str(ks),
+                      "--ks-key-alias", cfg["alias"], "--ks-pass", "env:APK_KEY_PASSWORD",
+                      "--key-pass", "env:APK_KEY_PASSWORD", "--out", str(signed), str(apk)],
+                      env=env, check=True)
+              report = subprocess.check_output([str(signer), "verify", "--verbose", "--print-certs", str(signed)], text=True)
+              fingerprint = re.search(r"Signer #1 certificate SHA-256 digest:\s*([0-9a-fA-F]+)", report)
+              if not fingerprint or fingerprint.group(1).lower() != expected:
+                  raise SystemExit("Signing certificate mismatch; refusing to publish APK.")
+              print(report)
+              with out.open("a") as f:
+                  f.write(f"configured=true\napk={signed}\nname=Android-MCP-Agent-signed\n")
+          else:
+              print("::warning::Persistent signing secret not configured; this debug APK cannot guarantee updates.")
+              subprocess.run([str(signer), "verify", "--verbose", "--print-certs", str(apk)],check=True)
+              with out.open("a") as f:
+                  f.write(f"configured=false\napk={apk}\nname=Android-MCP-Agent-debug\n")
+          PY
       - uses: actions/upload-artifact@v4
         with:
-          name: Android-MCP-Agent-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: ${{ steps.sign.outputs.name }}
+          path: ${{ steps.sign.outputs.apk }}
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: steps.sign.outputs.configured == 'false'
+        with:
+          name: apksigner-tool
+          path: ${{ env.ANDROID_HOME }}/build-tools/35.0.0/lib/apksigner.jar
           if-no-files-found: error
