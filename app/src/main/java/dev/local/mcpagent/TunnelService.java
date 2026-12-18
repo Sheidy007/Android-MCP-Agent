@@ -51,7 +51,6 @@ public final class TunnelService extends Service implements Bridge {
         if(i==null||STOP.equals(i.getAction())){end("Остановлен");return START_NOT_STICKY;}
         if(!START.equals(i.getAction())||active)return START_NOT_STICKY;
         String id=i.getStringExtra("id"), key=i.getStringExtra("key");
-        String org=i.getStringExtra("organization")==null?"":i.getStringExtra("organization");
         if(id==null||!id.matches("tunnel_([a-z0-9]{4}_)?[a-z0-9]{32}")){
             status="Ошибка: некорректный Tunnel ID";stopSelf();return START_NOT_STICKY;
         }
@@ -66,12 +65,12 @@ public final class TunnelService extends Service implements Bridge {
             try {
                 if(!active)return;
                 if(!LocalAdb.get().isConnected()){
-                    main.post(()->end("ADB не подключён. Нажми CONNECT и проверь getprop."));return;
+                    main.post(()->end("ADB не подключён. Нажми «Подключить по порту»."));return;
                 }
                 adbVerified=true;
                 Session s=Mobilebridge.newSession();session=s;
                 if(!active){s.stop();return;}
-                s.run(id,key,org,this);
+                s.run(id,key,"",this);
                 main.post(()->end(lastDiagnostic.isEmpty()?"Сессия завершена":lastDiagnostic));
             }catch(LinkageError e){
                 main.post(()->end("Ошибка загрузки Go SDK: "+e.getClass().getSimpleName()));

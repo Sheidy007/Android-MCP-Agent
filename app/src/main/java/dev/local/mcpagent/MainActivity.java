@@ -5,126 +5,145 @@ import android.app.*;
 import android.content.*;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
-import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.os.*;
 import android.provider.Settings;
-import android.text.InputType;
+import android.text.*;
 import android.text.method.PasswordTransformationMethod;
 import android.view.*;
 import android.widget.*;
 import java.util.concurrent.*;
 
 public final class MainActivity extends Activity {
-    private static final int BG=0xffF1F5F9, INK=0xff0F172A, MUTED=0xff64748B, BLUE=0xff2563EB,
-            BORDER=0xffE2E8F0, GREEN=0xff15803D, WHITE=0xffffffff;
+    // Material 3-inspired dark tonal surfaces.
+    private static final int BG=0xff101114, SURFACE=0xff191B20, HIGH=0xff24272E,
+        FIELD=0xff15171B, INK=0xffE5E2EA, MUTED=0xffB9B8C4, PRIMARY=0xffBEC6FF,
+        ON_PRIMARY=0xff202B68, SECONDARY=0xff303A64, LINE=0xff454650, GREEN=0xff92D8B0,
+        ERROR=0xffFFB4AB, OFF=0xff8E919E;
     private static final ExecutorService io=Executors.newSingleThreadExecutor();
     private final Handler main=new Handler(Looper.getMainLooper());
-    private LinearLayout root,advanced,details;
-    private TextView adbState,tunnelState,diagnostic,device,pairState,primary,more,saveState;
-    private EditText tunnelId,key,org,port,pairPort,pin;
+    private LinearLayout root,advanced;
+    private TextView adbState,tunnelState,headline,primary,adbButton,diagnostic,more,saved;
+    private EditText tunnelId,key,port,pairPort,pin;
     private Switch remember,input;
-    private volatile boolean busy=false;
-    private boolean adbConnected=false,advancedOpen=false;
+    private boolean busy=false,adbConnected=false,advancedOpen=false;
     private String localMessage="";
-    private final Runnable refresh=new Runnable(){public void run(){
-        update();main.postDelayed(this,800);
-    }};
+    private final Runnable refresh=new Runnable(){public void run(){update();main.postDelayed(this,800);}};
+
     @Override public void onCreate(Bundle state){
         super.onCreate(state);
         Window w=getWindow();w.setStatusBarColor(BG);w.setNavigationBarColor(BG);
-        w.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        w.getDecorView().setSystemUiVisibility(0);
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setClipToPadding(false);
+        scroll.setVerticalScrollBarEnabled(false);
         root=vertical();root.setBackgroundColor(BG);root.setPadding(dp(20),dp(12),dp(20),dp(28));
-        if(Build.VERSION.SDK_INT>=30)root.setOnApplyWindowInsetsListener((v,insets)->{
-            android.graphics.Insets i=insets.getInsets(WindowInsets.Type.systemBars());
-            v.setPadding(dp(20),dp(12)+i.top,dp(20),dp(28)+i.bottom);return insets;
+        root.setOnApplyWindowInsetsListener((v,insets)->{
+            android.graphics.Insets i=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.ime());
+            v.setPadding(dp(20),dp(12)+i.top,dp(28),dp(28)+i.bottom);
+            return insets;
         });
         scroll.addView(root);setContentView(scroll);
-        TextView title=text("Android MCP",30,INK,true);root.addView(title);
-        root.addView(text("Локальный ADB · OpenAI Secure Tunnel",13,MUTED,false));
-        space(root,20);
-        LinearLayout hero=vertical();hero.setPadding(dp(20),dp(18),dp(20),dp(20));
-        hero.setBackground(shape(0xff101D36,24,0));
-        root.addView(hero,new LinearLayout.LayoutParams(-1,-2));
-        hero.addView(text("ПОДКЛЮЧЕНИЕ",11,0xffA5B4CC,true));
-        space(hero,10);
-        device=text(Build.MANUFACTURER+" "+Build.MODEL,23,WHITE,true);hero.addView(device);
-        space(hero,16);
-        LinearLayout statusRow=new LinearLayout(this);statusRow.setOrientation(LinearLayout.HORIZONTAL);
-        adbState=statusTile("ADB","Не подключён",statusRow);
-        Space gap=new Space(this);statusRow.addView(gap,new LinearLayout.LayoutParams(dp(10),1));
-        tunnelState=statusTile("MCP","Остановлен",statusRow);hero.addView(statusRow);
+        LinearLayout top=new LinearLayout(this);top.setGravity(Gravity.CENTER_VERTICAL);
+        TextView mark=text("M",22,ON_PRIMARY,true);mark.setGravity(Gravity.CENTER);mark.setBackground(shape(PRIMARY,16,0));
+        top.addView(mark,new LinearLayout.LayoutParams(dp(48),dp(48)));
+        LinearLayout titles=vertical();LinearLayout.LayoutParams titleParams=new LinearLayout.LayoutParams(0,-2,1);titleParams.leftMargin=dp(14);
+        titles.addView(text("Android MCP",25,INK,true));titles.addView(text("LOCAL DEVICE AGENT",10,MUTED,true));
+        top.addView(titles,titleParams);TextView ver=text("0.2.1",11,MUTED,true);top.addView(ver);root.addView(top);
+        space(root,22);
+
+        LinearLayout hero=panel(root,24,HIGH,20);
+        hero.addView(text("ПОДКЛЮЧЕНИЕ",11,MUTED,true));
+        space(hero,8);headline=text("Не подключено",27,INK,true);hero.addView(headline);
+        space(hero,4);hero.addView(text(Build.MANUFACTURER+" "+Build.MODEL+"  ·  Android "+Build.VERSION.RELEASE,13,MUTED,false));
         space(hero,18);
-        primary=action("Подключить",BLUE,WHITE,()->primaryAction());
-        hero.addView(primary,new LinearLayout.LayoutParams(-1,dp(54)));
-        space(hero,10);pairState=text("Сначала настрой ADB и туннель.",12,0xffCBD5E1,false);hero.addView(pairState);
-        space(root,18);
-        LinearLayout adbCard=card(root,"Устройство","Беспроводная отладка");
-        adbCard.addView(text("Сопряжение выполняется через уведомление. Обычно требуется только шестизначный код.",13,MUTED,false));
-        space(adbCard,12);
-        addButton(adbCard,"Сопряжение ADB",0xffE8F0FE,BLUE,this::pairViaNotification);
-        space(adbCard,8);
-        addButton(adbCard,"Найти ADB и подключить",0xffF1F5F9,INK,()->connectAdb(false));
-        space(root,14);
-        LinearLayout config=card(root,"OpenAI","Параметры туннеля");
+        LinearLayout statusRow=new LinearLayout(this);
+        adbState=statusTile("ADB",statusRow);
+        Space gap=new Space(this);statusRow.addView(gap,new LinearLayout.LayoutParams(dp(10),1));
+        tunnelState=statusTile("MCP",statusRow);hero.addView(statusRow);
+        space(hero,18);primary=action("Подключить MCP",PRIMARY,ON_PRIMARY,this::primaryAction);
+        hero.addView(primary,new LinearLayout.LayoutParams(-1,dp(56)));
+
+        space(root,22);section(root,"Устройство");
+        LinearLayout adbCard=panel(root,22,SURFACE,16);
+        fieldLabel(adbCard,"Порт подключения ADB");
+        port=field(adbCard,"Например, 46199",false);
+        port.setInputType(InputType.TYPE_CLASS_NUMBER);port.setFilters(new InputFilter[]{new InputFilter.LengthFilter(5)});
+        port.setTypeface(Typeface.MONOSPACE);port.setTextSize(18);
+        int last=LocalStore.prefs().getInt("adb_port",0);
+        if(last>0)port.setText(Integer.toString(last));
+        port.addTextChangedListener(new TextWatcher(){
+            public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+            public void onTextChanged(CharSequence s,int start,int before,int count){}
+            public void afterTextChanged(Editable e){
+                String v=e.toString().trim();
+                if(v.isEmpty()){LocalStore.prefs().edit().remove("adb_port").apply();return;}
+                try{int p=Integer.parseInt(v);if(p>=1&&p<=65535)LocalStore.prefs().edit().putInt("adb_port",p).apply();}
+                catch(NumberFormatException ignored){}
+            }
+        });
+        space(adbCard,10);
+        adbButton=action("Подключить по порту",SECONDARY,PRIMARY,()->connectAdb(false));
+        adbCard.addView(adbButton,new LinearLayout.LayoutParams(-1,dp(50)));
+        space(adbCard,9);adbCard.addView(text("Порт из раздела «Беспроводная отладка». Сохраняется автоматически.",12,MUTED,false));
+
+        space(root,22);section(root,"OpenAI");
+        LinearLayout config=panel(root,22,SURFACE,16);
         fieldLabel(config,"Tunnel ID");tunnelId=field(config,"tunnel_…",false);tunnelId.setText(LocalStore.get("tunnel_id",""));
-        space(config,12);fieldLabel(config,"API Key");key=field(config,"sk-…",true);
-        LinearLayout keyrow=new LinearLayout(this);keyrow.setGravity(Gravity.END);
-        TextView reveal=text("Показать ключ",12,BLUE,true);reveal.setPadding(dp(6),dp(8),dp(6),dp(8));
-        reveal.setOnClickListener(v->{
+        tunnelId.setTypeface(Typeface.MONOSPACE);
+        space(config,14);fieldLabel(config,"Runtime API Key");
+        LinearLayout keyRow=new LinearLayout(this);keyRow.setGravity(Gravity.CENTER_VERTICAL);
+        key=makeField("sk-…",true);key.setTypeface(Typeface.MONOSPACE);
+        keyRow.addView(key,new LinearLayout.LayoutParams(0,dp(54),1));
+        TextView reveal=action("Показать",HIGH,PRIMARY,()->{
             boolean hidden=key.getTransformationMethod()!=null;
             key.setTransformationMethod(hidden?null:PasswordTransformationMethod.getInstance());
-            key.setSelection(key.length());reveal.setText(hidden?"Скрыть ключ":"Показать ключ");
-        });keyrow.addView(reveal);config.addView(keyrow);
-        remember=new Switch(this);remember.setText("Запомнить API Key на телефоне");remember.setTextColor(INK);
-        remember.setChecked(LocalStore.prefs().getBoolean("remember",true));config.addView(remember);
-        input=new Switch(this);input.setText("Разрешить управление экраном");input.setTextColor(INK);
-        input.setChecked(LocalStore.prefs().getBoolean("input_enabled",true));config.addView(input);
-        space(config,8);saveState=text("",12,MUTED,false);config.addView(saveState);
-        try{if(remember.isChecked())key.setText(LocalStore.getSecret("runtime_key"));}catch(Exception e){localMessage="Сохранённый ключ недоступен — введи новый.";}
-        addButton(config,"Сохранить настройки",0xffE8F0FE,BLUE,()->saveSettings(true));
-        space(root,14);
-        LinearLayout diagnosticCard=card(root,"Диагностика","Состояние соединения");
-        diagnostic=text("Готово к настройке",13,INK,false);diagnostic.setTextIsSelectable(true);diagnosticCard.addView(diagnostic);
-        space(diagnosticCard,10);
-        addButton(diagnosticCard,"Копировать диагностику",0xffF1F5F9,INK,()->{
-            ((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("MCP status",diagnostic.getText()));
-            toast("Скопировано");
+            key.setSelection(key.length());
+            View v=keyRow.getChildAt(1);((TextView)v).setText(hidden?"Скрыть":"Показать");
         });
-        space(root,14);
-        LinearLayout extra=card(root,"Дополнительно","Ручные параметры");
-        more=action("Раскрыть настройки  +",0xffF1F5F9,INK,()->{
+        LinearLayout.LayoutParams rp=new LinearLayout.LayoutParams(dp(96),dp(54));rp.leftMargin=dp(8);keyRow.addView(reveal,rp);config.addView(keyRow);
+        space(config,12);
+        remember=toggle(config,"Запомнить API Key",LocalStore.prefs().getBoolean("remember",true));
+        input=toggle(config,"Управление экраном",LocalStore.prefs().getBoolean("input_enabled",true));
+        try{if(remember.isChecked())key.setText(LocalStore.getSecret("runtime_key"));}catch(Exception e){localMessage="Введи API Key заново.";}
+        space(config,10);addButton(config,"Сохранить настройки",SECONDARY,PRIMARY,()->saveSettings(true));
+        saved=text("",12,MUTED,false);config.addView(saved);
+
+        space(root,22);section(root,"Диагностика");
+        LinearLayout diagCard=panel(root,22,SURFACE,16);
+        diagnostic=text("Готово к подключению",13,INK,false);diagnostic.setTextIsSelectable(true);diagCard.addView(diagnostic);
+        space(diagCard,10);addButton(diagCard,"Копировать статус",HIGH,INK,()->{
+            ((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("MCP status",diagnostic.getText()));toast("Скопировано");
+        });
+
+        space(root,22);
+        LinearLayout extra=panel(root,20,SURFACE,12);
+        more=action("Первичное сопряжение   +",SURFACE,INK,()->{
             advancedOpen=!advancedOpen;advanced.setVisibility(advancedOpen?View.VISIBLE:View.GONE);
-            more.setText(advancedOpen?"Свернуть настройки  −":"Раскрыть настройки  +");
-        });extra.addView(more,new LinearLayout.LayoutParams(-1,dp(46)));
+            more.setText(advancedOpen?"Первичное сопряжение   −":"Первичное сопряжение   +");
+        });
+        extra.addView(more,new LinearLayout.LayoutParams(-1,dp(50)));
         advanced=vertical();advanced.setVisibility(View.GONE);extra.addView(advanced);
-        space(advanced,12);fieldLabel(advanced,"Organization ID (необязательно)");org=field(advanced,"org-…",false);org.setText(LocalStore.get("organization",""));
-        space(advanced,12);fieldLabel(advanced,"Порт подключения ADB");port=field(advanced,"Автоматически",false);port.setInputType(InputType.TYPE_CLASS_NUMBER);
-        int last=LocalStore.prefs().getInt("adb_port",0);if(last>0)port.setHint("Последний: "+last);
-        space(advanced,8);addButton(advanced,"Подключить по порту",0xffE8F0FE,BLUE,this::manualConnect);
-        space(advanced,14);fieldLabel(advanced,"Порт сопряжения");pairPort=field(advanced,"Порт из настроек Android",false);pairPort.setInputType(InputType.TYPE_CLASS_NUMBER);
-        fieldLabel(advanced,"Код сопряжения");pin=field(advanced,"6 цифр",true);pin.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_VARIATION_PASSWORD);
-        space(advanced,8);addButton(advanced,"Ручное сопряжение",0xffE8F0FE,BLUE,this::manualPair);
-        space(advanced,8);addButton(advanced,"Настройки разработчика",0xffF1F5F9,INK,this::openDeveloper);
-        space(root,12);TextView footer=text("Android MCP 0.2.0  •  ADB / MCP",11,MUTED,false);footer.setGravity(Gravity.CENTER);root.addView(footer);
+        space(advanced,6);advanced.addView(text("Только после установки или отзыва ADB-ключа. Введи порт и код из окна сопряжения.",13,MUTED,false));
+        space(advanced,12);fieldLabel(advanced,"Порт сопряжения");pairPort=field(advanced,"Порт из настроек",false);pairPort.setInputType(InputType.TYPE_CLASS_NUMBER);
+        space(advanced,10);fieldLabel(advanced,"Код сопряжения");pin=field(advanced,"6 цифр",true);pin.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        space(advanced,10);addButton(advanced,"Сопрячь",SECONDARY,PRIMARY,this::manualPair);
+        space(advanced,8);addButton(advanced,"Настройки разработчика",HIGH,INK,this::openDeveloper);
+        space(root,20);TextView footer=text("ADB  /  SECURE MCP TUNNEL",10,OFF,true);footer.setGravity(Gravity.CENTER);root.addView(footer);
         main.post(refresh);
-        if(!TunnelService.running&&!PairingService.running&&LocalStore.prefs().getBoolean("paired",false))connectAdb(false);
     }
     private void update(){
-        if(!busy&&!PairingService.running){
-            try{adbConnected=LocalAdb.get().isConnected();}catch(Exception|LinkageError e){adbConnected=false;}
-        }
-        adbState.setText(adbConnected?"●  Подключён":busy?"●  Поиск":"○  Нет связи");
-        adbState.setTextColor(adbConnected?0xff86EFAC:0xffCBD5E1);
+        if(!busy){try{adbConnected=LocalAdb.get().isConnected();}catch(Exception|LinkageError e){adbConnected=false;}}
+        boolean online=TunnelService.ready&&adbConnected;
+        headline.setText(online?"В сети":TunnelService.running?"Подключение…":adbConnected?"ADB готов":"Не подключено");
+        headline.setTextColor(online?GREEN:INK);
+        adbState.setText(adbConnected?"●  Подключён":busy?"●  Подключение":"○  Нет связи");adbState.setTextColor(adbConnected?GREEN:MUTED);
         tunnelState.setText(TunnelService.ready?"●  Онлайн":TunnelService.running?"●  Подключение":"○  Остановлен");
-        tunnelState.setTextColor(TunnelService.ready?0xff86EFAC:0xffCBD5E1);
-        primary.setText(TunnelService.running?"Остановить":busy?"Подключение…":"Подключить");
-        primary.setEnabled(!busy);
-        pairState.setText(TunnelService.running?TunnelService.status:PairingService.running?PairingService.status:adbConnected?"ADB готов · нажми «Подключить»":"ADB требует подключения");
-        diagnostic.setText("ADB: "+(adbConnected?"подключён":"не подключён")+"\nMCP: "+TunnelService.status+"\nСопряжение: "+PairingService.status+(localMessage.isEmpty()?"":"\n"+localMessage));
+        tunnelState.setTextColor(TunnelService.ready?GREEN:MUTED);
+        primary.setText(TunnelService.running?"Остановить MCP":busy?"Подключение…":"Подключить MCP");
+        primary.setEnabled(!busy);adbButton.setEnabled(!busy&&!TunnelService.running);
+        diagnostic.setText("ADB: "+(adbConnected?"подключён":"не подключён")+"\nMCP: "+TunnelService.status+(localMessage.isEmpty()?"":"\n"+localMessage));
     }
     private boolean notifications(){
         if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED){
@@ -133,99 +152,88 @@ public final class MainActivity extends Activity {
         if(!getSystemService(NotificationManager.class).areNotificationsEnabled()){toast("Включи уведомления приложения");return false;}
         return true;
     }
-    private void pairViaNotification(){
-        if(busy||TunnelService.running||PairingService.running){toast("Заверши текущую операцию");return;}
-        if(!notifications())return;
-        PairingService.createChannel(this);
-        try{startForegroundService(new Intent(this,PairingService.class).setAction(PairingService.START));openDeveloper();}
-        catch(Exception e){localMessage="Не удалось начать сопряжение";update();}
-    }
-    private void openDeveloper(){try{startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));}catch(Exception e){toast("Открой параметры разработчика вручную");}}
     private void primaryAction(){
-        if(TunnelService.running){
-            stopService(new Intent(this,TunnelService.class));TunnelService.status="Остановлен";localMessage="";update();return;
-        }
-        if(PairingService.running){toast("Заверши сопряжение");return;}
+        if(TunnelService.running){stopService(new Intent(this,TunnelService.class));TunnelService.status="Остановлен";localMessage="";update();return;}
         if(!saveSettings(false)||!notifications())return;
         if(adbConnected)startTunnel();else connectAdb(true);
     }
     private boolean saveSettings(boolean notify){
-        String id=value(tunnelId),secret=value(key),organization=value(org);
+        String id=value(tunnelId),secret=value(key);
         if(!id.matches("tunnel_([a-z0-9]{4}_)?[a-z0-9]{32}")){toast("Вставь полный Tunnel ID");return false;}
         if(secret.isEmpty()){toast("Введи API Key");return false;}
-        if(!organization.isEmpty()&&!organization.matches("org[-_][A-Za-z0-9]{3,128}")){toast("Проверь Organization ID");return false;}
         try{
             LocalStore.putSecret("runtime_key",remember.isChecked()?secret:"");
-            LocalStore.prefs().edit().putString("tunnel_id",id).putString("organization",organization)
+            LocalStore.prefs().edit().putString("tunnel_id",id).remove("organization")
                 .putBoolean("remember",remember.isChecked()).putBoolean("input_enabled",input.isChecked()).apply();
-            saveState.setText(remember.isChecked()?"Настройки сохранены на телефоне":"Ключ не сохраняется");
-            if(notify)toast("Настройки сохранены");
-            return true;
-        }catch(Exception e){toast("Не удалось сохранить настройки");return false;}
+            saved.setText(remember.isChecked()?"Настройки сохранены":"API Key не сохраняется");
+            if(notify)toast("Настройки сохранены");return true;
+        }catch(Exception e){toast("Ошибка сохранения настроек");return false;}
     }
     private void startTunnel(){
-        if(TunnelService.running||PairingService.running)return;
+        if(TunnelService.running)return;
         Intent i=new Intent(this,TunnelService.class).setAction(TunnelService.START)
-          .putExtra("id",value(tunnelId)).putExtra("key",value(key)).putExtra("organization",value(org)).putExtra("input",input.isChecked());
-        try{startForegroundService(i);localMessage="Запущено до ручной остановки";}catch(Exception e){localMessage="Ошибка запуска: "+e.getClass().getSimpleName();}
-        update();
+            .putExtra("id",value(tunnelId)).putExtra("key",value(key)).putExtra("input",input.isChecked());
+        try{startForegroundService(i);localMessage="Запущено до ручной остановки";}catch(Exception e){localMessage="Ошибка запуска: "+e.getClass().getSimpleName();}update();
     }
     private void connectAdb(boolean thenStart){
-        if(busy||PairingService.running||TunnelService.running)return;
-        busy=true;localMessage="Поиск локального ADB через mDNS…";update();
+        if(busy||TunnelService.running)return;
+        final int p;try{p=parsePort(port);}catch(Exception e){toast("Введи порт ADB от 1 до 65535");return;}
+        LocalStore.prefs().edit().putInt("adb_port",p).apply();busy=true;localMessage="Подключение к 127.0.0.1:"+p;update();
         io.execute(()->{
             boolean ok=false;String msg;
-            try{ok=LocalAdb.get().autoConnectSelf(this);msg=ok?"ADB найден автоматически":"ADB не найден. Включи беспроводную отладку или выполни сопряжение.";}
-            catch(Exception|LinkageError e){msg="ADB: "+e.getClass().getSimpleName()+". Проверь сопряжение.";}
+            try{ok=LocalAdb.get().connectSelf(p);msg=ok?"ADB подключён":"ADB не подключён. Проверь порт и сопряжение.";}
+            catch(Exception|LinkageError e){msg="ADB: "+e.getClass().getSimpleName()+". Проверь порт и сопряжение.";}
             final boolean success=ok;final String result=msg;
             runOnUiThread(()->{if(isDestroyed())return;busy=false;adbConnected=success;localMessage=result;update();if(success&&thenStart)startTunnel();});
         });
     }
-    private int parsePort(EditText f){int p=Integer.parseInt(value(f));if(p<1||p>65535)throw new IllegalArgumentException();return p;}
-    private void manualConnect(){
-        if(busy||PairingService.running||TunnelService.running)return;
-        try{int p=parsePort(port);runAdb(()->LocalAdb.get().connectSelf(p),"ADB подключён","Подключение отклонено");}catch(Exception e){toast("Введи порт 1–65535");}
-    }
     private void manualPair(){
-        if(busy||PairingService.running||TunnelService.running)return;
-        try{int p=parsePort(pairPort);String c=value(pin);if(!c.matches("[0-9]{6}"))throw new IllegalArgumentException();
-            pin.setText("");runAdb(()->{boolean ok=LocalAdb.get().pairSelf(p,c);if(ok)LocalStore.prefs().edit().putBoolean("paired",true).apply();return ok;},"Сопряжено. Найди ADB.","Сопряжение отклонено");
+        if(busy||TunnelService.running)return;
+        try{
+            int p=parsePort(pairPort);String c=value(pin);if(!c.matches("[0-9]{6}"))throw new IllegalArgumentException();
+            pin.setText("");busy=true;localMessage="Сопряжение…";update();
+            io.execute(()->{String msg;try{
+                boolean ok=LocalAdb.get().pairSelf(p,c);if(ok)LocalStore.prefs().edit().putBoolean("paired",true).apply();
+                msg=ok?"Сопряжено. Введи порт подключения ADB.":"Сопряжение отклонено";
+            }catch(Exception|LinkageError e){msg="ADB: "+e.getClass().getSimpleName();}
+                final String result=msg;runOnUiThread(()->{if(isDestroyed())return;busy=false;localMessage=result;update();});
+            });
         }catch(Exception e){toast("Проверь порт и 6 цифр");}
     }
-    private interface Work{boolean run()throws Exception;}
-    private void runAdb(Work work,String success,String failure){
-        busy=true;localMessage="Выполняется…";update();
-        io.execute(()->{String result;try{result=work.run()?success:failure;}catch(Exception|LinkageError e){result="ADB: "+e.getClass().getSimpleName();}
-            final String msg=result;runOnUiThread(()->{if(isDestroyed())return;busy=false;localMessage=msg;update();});});
-    }
+    private void openDeveloper(){try{startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));}catch(Exception e){toast("Открой параметры разработчика вручную");}}
+    private int parsePort(EditText f){int p=Integer.parseInt(value(f));if(p<1||p>65535)throw new IllegalArgumentException();return p;}
     private String value(EditText e){return e.getText().toString().trim();}
     private int dp(int x){return Math.round(x*getResources().getDisplayMetrics().density);}
     private GradientDrawable shape(int color,int radius,int stroke){GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(radius));if(stroke!=0)d.setStroke(dp(1),stroke);return d;}
     private LinearLayout vertical(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);return l;}
     private TextView text(String s,int size,int color,boolean bold){TextView v=new TextView(this);v.setText(s);v.setTextSize(size);v.setTextColor(color);if(bold)v.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));return v;}
     private void space(LinearLayout parent,int height){parent.addView(new Space(this),new LinearLayout.LayoutParams(1,dp(height)));}
-    private LinearLayout card(LinearLayout parent,String heading,String subtitle){
-        LinearLayout l=vertical();l.setBackground(shape(WHITE,20,BORDER));l.setPadding(dp(17),dp(16),dp(17),dp(17));
-        parent.addView(l,new LinearLayout.LayoutParams(-1,-2));l.addView(text(heading,19,INK,true));l.addView(text(subtitle,12,MUTED,false));space(l,12);return l;
-    }
-    private TextView statusTile(String label,String value,LinearLayout row){
-        LinearLayout tile=vertical();tile.setPadding(dp(12),dp(12),dp(8),dp(12));tile.setBackground(shape(0xff25334B,15,0));
-        row.addView(tile,new LinearLayout.LayoutParams(0,-2,1));tile.addView(text(label,11,0xffA5B4CC,true));space(tile,5);
-        TextView result=text(value,13,WHITE,true);tile.addView(result);return result;
+    private void section(LinearLayout parent,String name){TextView v=text(name,19,INK,true);v.setPadding(dp(4),0,0,dp(10));parent.addView(v);}
+    private LinearLayout panel(LinearLayout parent,int radius,int color,int pad){LinearLayout l=vertical();l.setBackground(shape(color,radius,0));l.setPadding(dp(pad),dp(pad),dp(pad),dp(pad));parent.addView(l,new LinearLayout.LayoutParams(-1,-2));return l;}
+    private TextView statusTile(String label,LinearLayout row){
+        LinearLayout tile=vertical();tile.setPadding(dp(12),dp(12),dp(8),dp(12));tile.setBackground(shape(SURFACE,16,0));
+        row.addView(tile,new LinearLayout.LayoutParams(0,-2,1));tile.addView(text(label,12,MUTED,true));space(tile,5);
+        TextView result=text("○  Нет связи",13,MUTED,true);tile.addView(result);return result;
     }
     private TextView action(String s,int bg,int fg,Runnable run){
-        TextView v=text(s,15,fg,true);v.setGravity(Gravity.CENTER);v.setMinHeight(dp(44));v.setPadding(dp(12),dp(8),dp(12),dp(8));
-        v.setBackground(new RippleDrawable(ColorStateList.valueOf(0x22475569),shape(bg,13,0),shape(WHITE,13,0)));
+        TextView v=text(s,15,fg,true);v.setGravity(Gravity.CENTER);v.setMinHeight(dp(48));v.setPadding(dp(12),dp(8),dp(12),dp(8));
+        v.setBackground(new RippleDrawable(ColorStateList.valueOf(0x337C83B0),shape(bg,18,0),shape(0xffffffff,18,0)));
         v.setClickable(true);v.setFocusable(true);v.setOnClickListener(x->run.run());return v;
     }
-    private void addButton(LinearLayout l,String s,int bg,int fg,Runnable r){l.addView(action(s,bg,fg,r),new LinearLayout.LayoutParams(-1,dp(46)));}
-    private void fieldLabel(LinearLayout l,String s){TextView t=text(s,12,INK,true);t.setPadding(0,dp(4),0,dp(5));l.addView(t);}
-    private EditText field(LinearLayout l,String hint,boolean secret){
-        EditText e=new EditText(this);e.setSingleLine(true);e.setTextSize(14);e.setTextColor(INK);e.setHintTextColor(MUTED);e.setHint(hint);
-        e.setPadding(dp(12),dp(10),dp(12),dp(10));e.setBackground(shape(0xffF8FAFC,12,BORDER));
+    private void addButton(LinearLayout l,String s,int bg,int fg,Runnable r){l.addView(action(s,bg,fg,r),new LinearLayout.LayoutParams(-1,dp(50)));}
+    private void fieldLabel(LinearLayout l,String s){TextView t=text(s,13,MUTED,true);t.setPadding(0,0,0,dp(7));l.addView(t);}
+    private EditText makeField(String hint,boolean secret){
+        EditText e=new EditText(this);e.setSingleLine(true);e.setTextSize(15);e.setTextColor(INK);e.setHintTextColor(OFF);e.setHint(hint);
+        e.setPadding(dp(14),dp(10),dp(14),dp(10));e.setBackground(shape(FIELD,14,LINE));
         e.setInputType(InputType.TYPE_CLASS_TEXT|(secret?InputType.TYPE_TEXT_VARIATION_PASSWORD:InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS));
         if(secret){e.setSaveEnabled(false);e.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);}
-        l.addView(e,new LinearLayout.LayoutParams(-1,dp(49)));return e;
+        e.setOnFocusChangeListener((v,hasFocus)->e.setBackground(shape(FIELD,14,hasFocus?PRIMARY:LINE)));
+        return e;
+    }
+    private EditText field(LinearLayout l,String hint,boolean secret){EditText e=makeField(hint,secret);l.addView(e,new LinearLayout.LayoutParams(-1,dp(54)));return e;}
+    private Switch toggle(LinearLayout l,String s,boolean enabled){
+        Switch v=new Switch(this);v.setText(s);v.setTextSize(14);v.setTextColor(INK);v.setMinHeight(dp(48));v.setChecked(enabled);
+        l.addView(v,new LinearLayout.LayoutParams(-1,-2));return v;
     }
     private void toast(String s){Toast.makeText(this,s,Toast.LENGTH_LONG).show();}
     @Override protected void onDestroy(){main.removeCallbacksAndMessages(null);super.onDestroy();}

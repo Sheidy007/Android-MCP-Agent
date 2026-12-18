@@ -3,17 +3,12 @@
 Android 11+ (arm64-v8a / x86_64). Local Wireless Debugging ADB and embedded OpenAI Secure MCP Tunnel. No root, Termux or AccessibilityService.
 
 ## Setup
+1. Enable developer options and Wireless Debugging. Enter its ADB connection port on the home screen, then press **Подключить по порту**. The last entered valid port is saved. If Android changes its port, enter the new one.
+2. On first installation or if pairing was revoked, expand **Первичное сопряжение** and enter the separate pairing port and six-digit code. The ADB identity is kept in encrypted local settings. Notification pairing and mDNS discovery have been removed.
+3. Enter the full tunnel ID and runtime API key with Tunnels Read + Use. The key can be remembered locally using Android Keystore encryption.
+4. Press **Подключить MCP**. The foreground service has no fixed session timeout. Stop using the app or persistent notification.
+5. Add the tunnel to ChatGPT Plugins and verify device_info.
 
-1. Enable Developer options and Wireless debugging. Press **Сопряжение ADB** in the agent. Open **Pair device with pairing code** in Settings. Reply with the six-digit code in the agent notification; mDNS detects the pairing port. If discovery fails, reply with the pairing port, a space and the six-digit code.
-2. Return to the app. It discovers its own ADB TLS connection port using mDNS; manual ports remain under **Дополнительно**.
-3. Enter the full tunnel ID and runtime API key with Tunnels Read + Use. Organization ID is optional. The key can be remembered locally using Android Keystore encryption.
-4. Enable screen control if needed, then press **Подключить**. The foreground service has no fixed session timeout. The OpenAI client retries temporary polling failures. Stop with the app or the persistent notification.
-5. Associate the tunnel with the appropriate Platform organization and ChatGPT workspace, add it in ChatGPT Plugins, then verify device_info.
+Screenshots are allowed. Android's own protected windows remain protected. Process death stops the tunnel. Debug APK signatures may vary across CI runners; Android requires the same certificate for in-place updates.
 
-## Notes
-
-Screenshots of the agent are always allowed. Do not share screenshots with a revealed API key. Android's own protected windows remain protected. The ADB identity is persisted locally; re-pair if Android revokes it. ADB discovery depends on device/OEM mDNS behavior. Process death or OS termination stops the tunnel; it does not automatically start after reboot. An active connection grants remote MCP access to the explicitly enabled tools. Keep your credentials private.
-
-GitHub Actions builds a signed debug APK. On-device behavior must be verified. Debug signing keys may change between independent CI builds.
-
-[Secure MCP Tunnel docs](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels).
+[Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) · [Material 3](https://developer.android.com/develop/ui/compose/designsystems/material3).

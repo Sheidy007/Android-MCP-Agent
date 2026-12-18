@@ -1,14 +1,9 @@
 package dev.local.mcpagent;
 
 import android.os.Build;
-import android.content.Context;
 import android.util.Base64;
-import io.github.muntashirakon.adb.android.AdbMdns;
 import java.security.KeyFactory;
 import java.security.spec.PKCS8EncodedKeySpec;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.net.InetAddress;
 import io.github.muntashirakon.adb.AbsAdbConnectionManager;
 import io.github.muntashirakon.adb.AdbStream;
 import java.io.ByteArrayOutputStream;
@@ -62,21 +57,6 @@ final class LocalAdb extends AbsAdbConnectionManager {
         boolean ok=connect("127.0.0.1", port);
         if(ok)LocalStore.prefs().edit().putInt("adb_port",port).apply();
         return ok;
-    }
-    static int discover(Context context,String type,long timeout)throws Exception{
-        CountDownLatch latch=new CountDownLatch(1);
-        AtomicInteger found=new AtomicInteger(-1);
-        AdbMdns mdns=new AdbMdns(context.getApplicationContext(),type,(InetAddress address,int port)->{
-            if(address!=null&&port>0&&port<=65535){found.set(port);latch.countDown();}
-        });
-        try{mdns.start();latch.await(timeout,TimeUnit.MILLISECONDS);return found.get();}
-        finally{mdns.stop();}
-    }
-    synchronized boolean autoConnectSelf(Context context)throws Exception{
-        if(isConnected())return true;
-        int port=discover(context,AdbMdns.SERVICE_TYPE_TLS_CONNECT,6000);
-        if(port>0)return connectSelf(port);
-        return false;
     }
     // No generic shell tool is exposed to MCP; callers supply fixed commands.
     byte[] readService(String service, int max) throws Exception {
