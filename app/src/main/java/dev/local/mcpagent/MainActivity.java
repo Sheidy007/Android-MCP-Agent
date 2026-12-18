@@ -16,7 +16,7 @@ public final class MainActivity extends Activity {
     private static final ExecutorService io=Executors.newSingleThreadExecutor();
     private final Handler main=new Handler(Looper.getMainLooper());
     private LinearLayout root; private TextView status;
-    private EditText pairPort,code,adbPort,id,key; private CheckBox consent,enableInput;
+    private EditText pairPort,code,adbPort,id,key,organization; private CheckBox consent,enableInput;
     private volatile boolean busy=false; private String adbStatus="ADB: не проверен";
     private final Runnable refresh=new Runnable(){public void run(){
         status.setText(adbStatus+"\nСопряжение: "+PairingService.status+"\nMCP: "+TunnelService.status);main.postDelayed(this,1000);
@@ -52,6 +52,8 @@ public final class MainActivity extends Activity {
         label("3. OpenAI Secure MCP Tunnel",19);
         id=field("tunnel_...",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS,false);
         key=field("OpenAI tunnel runtime API key",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD,true);
+        organization=field("Organization ID (необязательно, org-...)",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS,false);
+        label("При нескольких организациях укажи ID организации Platform, которой принадлежит туннель. Это не ID проекта и не ChatGPT workspace ID.",14);
         label("Ключ остаётся в памяти процесса. Используй выделенный ключ с правами только на туннель. Не отправляй ключ в чат.",14);
         consent=new CheckBox(this);consent.setText("Разрешаю удалённо получать экран, структуру интерфейса и список приложений в течение 30 минут.");root.addView(consent);
         enableInput=new CheckBox(this);enableInput.setText("Разрешаю ADB-нажатия, жесты, запуск приложений и ввод текста.");root.addView(enableInput);
@@ -83,11 +85,13 @@ public final class MainActivity extends Activity {
     private void start(){
         if(TunnelService.running||PairingService.running||busy){toast("Уже выполняется операция");return;}
         if(!consent.isChecked()){toast("Подтверди разрешение на сессию");return;}
-        String tunnel=value(id),secret=value(key);
-        if(!tunnel.matches("tunnel_[A-Za-z0-9_-]{6,128}")||secret.isEmpty()){toast("Введи tunnel ID и ключ");return;}
+        String tunnel=value(id),secret=value(key),org=value(organization);
+        if(!tunnel.matches("tunnel_([a-z0-9]{4}_)?[a-z0-9]{32}")){toast("Некорректный Tunnel ID: скопируй идентификатор целиком из Platform");return;}
+        if(secret.isEmpty()){toast("Введи runtime API Key");return;}
+        if(!org.isEmpty()&&!org.matches("org[-_][A-Za-z0-9]{3,128}")){toast("Некорректный Organization ID");return;}
         if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},4);toast("Разреши уведомления, затем нажми START");return;}
         if(!getSystemService(NotificationManager.class).areNotificationsEnabled()){toast("Включи уведомления приложения для управления сессией");return;}
-        Intent i=new Intent(this,TunnelService.class).setAction(TunnelService.START).putExtra("id",tunnel).putExtra("key",secret).putExtra("input",enableInput.isChecked());
+        Intent i=new Intent(this,TunnelService.class).setAction(TunnelService.START).putExtra("id",tunnel).putExtra("key",secret).putExtra("organization",org).putExtra("input",enableInput.isChecked());
         try{startForegroundService(i);key.setText("");consent.setChecked(false);enableInput.setChecked(false);}catch(Exception e){toast("Не удалось запустить сервис");}
     }
     private interface Task{String run()throws Exception;}

@@ -23,6 +23,8 @@ public final class TunnelService extends Service implements Bridge {
     static final String START="dev.local.mcpagent.START", STOP="dev.local.mcpagent.STOP";
     static volatile String status="Остановлен";
     static volatile boolean running=false;
+    private volatile String lastDiagnostic="";
+    private volatile boolean adbVerified=false;
     private volatile boolean active=false, allowInput=false;
     private volatile Session session;
     private final Handler main=new Handler(Looper.getMainLooper());
@@ -48,9 +50,14 @@ public final class TunnelService extends Service implements Bridge {
         if(i==null||STOP.equals(i.getAction())){end("Остановлен");return START_NOT_STICKY;}
         if(!START.equals(i.getAction())||active)return START_NOT_STICKY;
         String id=i.getStringExtra("id"), key=i.getStringExtra("key");
-        if(id==null||key==null||!id.matches("tunnel_[A-Za-z0-9_-]{6,128}")||key.isEmpty()){
-            stopSelf();return START_NOT_STICKY;
+        String org=i.getStringExtra("organization")==null?"":i.getStringExtra("organization");
+        if(id==null||!id.matches("tunnel_([a-z0-9]{4}_)?[a-z0-9]{32}")){
+            status="Ошибка: некорректный Tunnel ID";stopSelf();return START_NOT_STICKY;
         }
+        if(key==null||key.isEmpty()){
+            status="Ошибка: отсутствует runtime API Key";stopSelf();return START_NOT_STICKY;
+        }
+        lastDiagnostic="";adbVerified=false;
         allowInput=i.getBooleanExtra("input",false);
         active=true;running=true;status="Подключение";
         startForeground(ID,note(status));
@@ -58,12 +65,22 @@ public final class TunnelService extends Service implements Bridge {
         tunnel.execute(()->{
             try {
                 if(!active)return;
-                if(!LocalAdb.get().isConnected())throw new IOException("ADB not connected");
+                if(!LocalAdb.get().isConnected()){
+                    main.post(()->end("ADB не подключён. Нажми CONNECT и проверь getprop."));return;
+                }
+                adbVerified=true;
                 Session s=Mobilebridge.newSession();session=s;
                 if(!active){s.stop();return;}
-                s.run(id,key,this);
-                main.post(()->end("Сессия завершена"));
-            }catch(Exception|LinkageError e){main.post(()->end("Ошибка туннеля или SDK"));}
+                s.run(id,key,org,this);
+                main.post(()->end(lastDiagnostic.isEmpty()?"Сессия завершена":lastDiagnostic));
+            }catch(LinkageError e){
+                main.post(()->end("Ошибка загрузки Go SDK: "+e.getClass().getSimpleName()));
+            }catch(Exception e){
+                String msg=e.getMessage();
+                String safe=msg!=null&&msg.matches("TUNNEL:[a-z0-9_]+")?diagnosticText(msg.substring(7)):
+                        !adbVerified?"Ошибка ADB: "+e.getClass().getSimpleName():"Ошибка SDK: "+e.getClass().getSimpleName();
+                main.post(()->end(lastDiagnostic.isEmpty()?safe:lastDiagnostic));
+            }
         });
         return START_NOT_STICKY;
     }
@@ -83,9 +100,34 @@ public final class TunnelService extends Service implements Bridge {
     @Override public void state(String value){
         main.post(()->{
             if(!active)return;
-            status=switch(value){case "ready"->"Туннель подключён";case "not_ready"->"Туннель не подтвердил подключение";default->"Подключение";};
+            if(value.startsWith("diagnostic:")){
+                lastDiagnostic=diagnosticText(value.substring(11));
+                status=lastDiagnostic;
+            }else if(value.equals("ready")){
+                lastDiagnostic="";status="Туннель подключён";
+            }else if(lastDiagnostic.isEmpty()){status="Подключение к OpenAI";}
+
             getSystemService(NotificationManager.class).notify(ID,note(status));
         });
+    }
+    private static String diagnosticText(String code){
+        return switch(code){
+            case "http_401"->"HTTP 401: runtime API Key не принят";
+            case "http_403"->"HTTP 403: проверь Tunnels Read + Use и организацию";
+            case "http_404"->"HTTP 404: Tunnel ID не найден или недоступен организации";
+            case "http_429"->"HTTP 429: ограничение частоты запросов";
+            case "invalid_id"->"Некорректный формат Tunnel ID";
+            case "missing_key"->"Отсутствует runtime API Key";
+            case "tls"->"TLS: проверь системное время и сертификаты сети";
+            case "dns"->"DNS: не удаётся разрешить адрес OpenAI";
+            case "network"->"Сетевая ошибка подключения к OpenAI";
+            case "timeout","not_ready"->"Нет подтверждённого ответа OpenAI за 60 секунд";
+            case "sdk_config"->"Ошибка конфигурации Go SDK";
+            case "sdk_start"->"Ошибка запуска Go SDK";
+            case "sdk_stopped"->"Go SDK завершил работу";
+            case "mcp_server"->"Локальный MCP-сервер завершил работу";
+            default->code.matches("http_[1-5][0-9]{2}")?"OpenAI HTTP "+code.substring(5):"Неизвестная ошибка SDK";
+        };
     }
     @Override public String call(String name,String args){
         if(!active)return fail("Session stopped");

@@ -6,7 +6,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"io"
+	"log/slog"
+	"regexp"
+	"strings"
 	"sync"
 	"time"
 
@@ -56,14 +58,69 @@ var tools = []toolSpec{
 func failed(message string) *mcp.CallToolResult{
 	return &mcp.CallToolResult{IsError:true,Content:[]mcp.Content{&mcp.TextContent{Text:message}}}
 }
+// Diagnostics emit only fixed categories, never raw SDK messages, headers,
+// credentials, server responses, or MCP tool arguments.
+var statusPattern = regexp.MustCompile("(?:status_code=|status(?: code)?[:= ]+|http[ /]+)([1-5][0-9]{2})")
+var tunnelIDPattern = regexp.MustCompile("^tunnel_([a-z0-9]{4}_)?[a-z0-9]{32}$")
+
+func diagnosticCategory(raw string) string {
+    lower := strings.ToLower(raw)
+    if m := statusPattern.FindStringSubmatch(lower); len(m) == 2 {
+        return "http_" + m[1]
+    }
+    if strings.Contains(lower, "invalid tunnel id") { return "invalid_id" }
+    if strings.Contains(lower, "api key is required") { return "missing_key" }
+    if strings.Contains(lower, "x509") || strings.Contains(lower, "tls handshake") || strings.Contains(lower, "certificate signed") { return "tls" }
+    if strings.Contains(lower, "no such host") || strings.Contains(lower, "dns") || strings.Contains(lower, "lookup ") { return "dns" }
+    if strings.Contains(lower, "deadline exceeded") || strings.Contains(lower, "timed out") || strings.Contains(lower, "timeout") { return "timeout" }
+    if strings.Contains(lower, "connection refused") || strings.Contains(lower, "network is unreachable") || strings.Contains(lower, "connection reset") { return "network" }
+    return "unknown"
+}
+
+type diagnosticWriter struct {
+    mu sync.Mutex
+    last string
+    bridge Bridge
+}
+func (d *diagnosticWriter) Write(p []byte) (int, error) {
+    raw := string(p)
+    if strings.Contains(raw, "level=WARN") || strings.Contains(raw, "level=ERROR") {
+        code := diagnosticCategory(raw)
+        if code != "unknown" {
+            d.mu.Lock()
+            changed := code != d.last
+            d.last = code
+            d.mu.Unlock()
+            if changed { d.bridge.State("diagnostic:" + code) }
+        }
+    }
+    return len(p), nil
+}
+func (d *diagnosticWriter) category(err error, fallback string) string {
+    if err != nil {
+        if code := diagnosticCategory(err.Error()); code != "unknown" { return code }
+    }
+    d.mu.Lock()
+    defer d.mu.Unlock()
+    if d.last != "" { return d.last }
+    return fallback
+}
+func (d *diagnosticWriter) clear() {
+    d.mu.Lock()
+    d.last = ""
+    d.mu.Unlock()
+}
+
 // Run blocks until the tunnel stops. No key is written to disk or to logs.
-func (s *Session) Run(tunnelID,apiKey string,bridge Bridge) error{
+func (s *Session) Run(tunnelID,apiKey,organizationID string,bridge Bridge) error{
 	s.mu.Lock()
 	if s.used {s.mu.Unlock();return errors.New("session already used")}
 	s.used=true;s.mu.Unlock()
 	defer s.Stop()
 	if bridge==nil || s.ctx.Err()!=nil {return errors.New("session canceled or bridge unavailable")}
-	server:=mcp.NewServer(&mcp.Implementation{Name:"android-mcp-agent",Version:"0.1.0"},nil)
+	if !tunnelIDPattern.MatchString(tunnelID) { return errors.New("TUNNEL:invalid_id") }
+	if strings.TrimSpace(apiKey)=="" { return errors.New("TUNNEL:missing_key") }
+	server:=mcp.NewServer(&mcp.Implementation{Name:"android-mcp-agent",Version:"0.1.2"},nil)
 	var calls sync.Mutex
 	for _,spec:=range tools{
 		spec:=spec
@@ -92,15 +149,35 @@ func (s *Session) Run(tunnelID,apiKey string,bridge Bridge) error{
 		})
 	}
 	st,tt:=mcp.NewInMemoryTransports()
-	client,err:=tunnelclient.New(tunnelclient.Config{TunnelID:tunnelID,APIKey:apiKey,LogWriter:io.Discard},tt)
-	if err!=nil{return errors.New("cannot configure tunnel: check tunnel ID and runtime key")}
-	go func(){if err:=server.Run(s.ctx,st);err!=nil&&s.ctx.Err()==nil{s.Stop()}}()
+	logs := &diagnosticWriter{bridge:bridge}
 	bridge.State("connecting")
+	client,err:=tunnelclient.New(tunnelclient.Config{
+		TunnelID:tunnelID, APIKey:apiKey, OrganizationID:organizationID,
+		LogWriter:logs, LogLevel:slog.LevelWarn,
+	},tt)
+	if err!=nil{return errors.New("TUNNEL:"+logs.category(err,"sdk_config"))}
 	go func(){
-		ctx,cancel:=context.WithTimeout(s.ctx,45*time.Second)
-		defer cancel()
-		if client.WaitUntilReady(ctx)==nil&&s.ctx.Err()==nil{bridge.State("ready")}else if s.ctx.Err()==nil{bridge.State("not_ready")}
+		if err:=server.Run(s.ctx,st);err!=nil&&s.ctx.Err()==nil{
+			bridge.State("diagnostic:mcp_server");s.Stop()
+		}
 	}()
-	if err:=client.Run(s.ctx);err!=nil{return errors.New("tunnel runtime failed; check permissions and network")}
-	return nil
+	if err:=client.Start(s.ctx);err!=nil{return errors.New("TUNNEL:"+logs.category(err,"sdk_start"))}
+	defer func(){
+		ctx,cancel:=context.WithTimeout(context.Background(),5*time.Second)
+		defer cancel()
+		_ = client.Stop(ctx)
+	}()
+	ctx,cancel:=context.WithTimeout(s.ctx,60*time.Second)
+	err=client.WaitUntilReady(ctx)
+	cancel()
+	if err!=nil{
+		if s.ctx.Err()!=nil{return nil}
+		return errors.New("TUNNEL:"+logs.category(nil,"not_ready"))
+	}
+	logs.clear()
+	bridge.State("ready")
+	select{
+	case <-s.ctx.Done(): return nil
+	case <-client.Done(): return errors.New("TUNNEL:"+logs.category(nil,"sdk_stopped"))
+	}
 }

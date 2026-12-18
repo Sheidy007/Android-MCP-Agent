@@ -20,3 +20,7 @@ GitHub Actions builds a debug APK and verifies its signature. After a successful
 The session is user-started and time-limited. The device must be unlocked for UI tools. Remote input is separately authorized. No arbitrary shell execution, root, background auto-start, protected-screen bypass, or credential collection. ADB identity and runtime credentials are held in memory; pairing must be repeated after process death. ADB grants broad shell privileges: use a test device, avoid sensitive screens, and revoke pairing after testing. This prototype has not undergone a security audit. Screen capture and full ChatGPT integration require on-device testing.
 
 Dependencies: [LibADB Android](https://github.com/MuntashirAkon/libadb-android), [OpenAI tunnel-client](https://github.com/openai/tunnel-client), [MCP Go SDK](https://github.com/modelcontextprotocol/go-sdk), Conscrypt, gomobile. Third-party libraries retain their own licenses.
+
+## Tunnel diagnostics (0.1.2)
+
+Enter the full tunnel ID and a runtime key with organization-level Tunnels Read + Use. An optional Platform Organization ID sets the SDK OrganizationID when needed. A successful first control-plane poll is required before the app reports ready. ADB and tunnel errors are distinguished. Diagnostic codes (HTTP status, DNS, TLS, timeout, SDK initialization) are shown locally; no raw HTTP logs or secrets are retained. See [Secure MCP Tunnel documentation](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels).
