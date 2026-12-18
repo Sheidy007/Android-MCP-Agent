@@ -4,7 +4,7 @@ on:
   push:
     branches: [main, master]
 permissions:
-  contents: read
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -30,56 +30,63 @@ jobs:
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
       - name: Build APK
         run: bash build.sh
-      - name: Sign APK with persistent certificate
-        id: sign
+      - name: Collect unsigned APK and local signing utility
+        run: |
+          mkdir -p signing-input
+          cp app/build/outputs/apk/release/app-release-unsigned.apk signing-input/
+          cp "$ANDROID_HOME/build-tools/35.0.0/lib/apksigner.jar" signing-input/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-local-signing-input
+          path: signing-input/
+          if-no-files-found: error
+      - name: Sign and verify persistent certificate
         env:
           ANDROID_SIGNING_CONFIG: ${{ secrets.ANDROID_SIGNING_CONFIG }}
         run: |
           python3 - <<'PY'
           import base64, json, os, pathlib, re, subprocess, tempfile
           expected = "9b00abe24b4c2ad3878d4c814b88828067d2bce09245cb6f06f00ca63c864fd7"
-          apk = pathlib.Path("app/build/outputs/apk/debug/app-debug.apk")
+          apk = pathlib.Path("app/build/outputs/apk/release/app-release-unsigned.apk")
           signer = pathlib.Path(os.environ["ANDROID_HOME"]) / "build-tools/35.0.0/apksigner"
           config = os.environ.pop("ANDROID_SIGNING_CONFIG", "")
-          out = pathlib.Path(os.environ["GITHUB_OUTPUT"])
-          if config:
-              cfg = json.loads(config)
-              with tempfile.TemporaryDirectory() as td:
-                  ks = pathlib.Path(td) / "signing.p12"
-                  ks.write_bytes(base64.b64decode(cfg["keystore_b64"], validate=True))
-                  ks.chmod(0o600)
-                  env = dict(os.environ, APK_KEY_PASSWORD=cfg["password"])
-                  signed = apk.with_name("Android-MCP-Agent.apk")
-                  subprocess.run([str(signer), "sign", "--ks", str(ks),
-                      "--ks-key-alias", cfg["alias"], "--ks-pass", "env:APK_KEY_PASSWORD",
-                      "--key-pass", "env:APK_KEY_PASSWORD", "--out", str(signed), str(apk)],
-                      env=env, check=True)
-              report = subprocess.check_output([str(signer), "verify", "--verbose", "--print-certs", str(signed)], text=True)
-              fingerprint = re.search(r"Signer #1 certificate SHA-256 digest:\s*([0-9a-fA-F]+)", report)
-              if not fingerprint or fingerprint.group(1).lower() != expected:
-                  raise SystemExit("Signing certificate mismatch; refusing to publish APK.")
-              print(report)
-              with out.open("a") as f:
-                  f.write(f"configured=true\napk={signed}\nname=Android-MCP-Agent-signed\n")
-          else:
-              print("::warning::Persistent signing secret not configured; this debug APK cannot guarantee updates.")
-              subprocess.run([str(signer), "verify", "--verbose", "--print-certs", str(apk)],check=True)
-              with out.open("a") as f:
-                  f.write(f"configured=false\napk={apk}\nname=Android-MCP-Agent-debug\n")
+          if not config:
+              raise SystemExit("ANDROID_SIGNING_CONFIG missing. No signed release published.")
+          cfg = json.loads(config)
+          with tempfile.TemporaryDirectory() as td:
+              ks = pathlib.Path(td) / "signing.p12"
+              ks.write_bytes(base64.b64decode(cfg["keystore_b64"], validate=True))
+              ks.chmod(0o600)
+              env = dict(os.environ, APK_KEY_PASSWORD=cfg["password"])
+              signed = pathlib.Path("Android-MCP-Agent.apk")
+              subprocess.run([str(signer), "sign", "--ks", str(ks),
+                  "--ks-key-alias", cfg["alias"], "--ks-pass", "env:APK_KEY_PASSWORD",
+                  "--key-pass", "env:APK_KEY_PASSWORD", "--out", str(signed), str(apk)],
+                  env=env, check=True)
+          report = subprocess.check_output([str(signer), "verify", "--verbose", "--print-certs", str(signed)], text=True)
+          fingerprint = re.search(r"Signer #1 certificate SHA-256 digest:\s*([0-9a-fA-F]+)", report)
+          if not fingerprint or fingerprint.group(1).lower() != expected:
+              raise SystemExit("Signing certificate mismatch; refusing to publish APK.")
+          print(report)
           PY
+          sha256sum Android-MCP-Agent.apk > Android-MCP-Agent.apk.sha256
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.sign.outputs.name }}
-          path: ${{ steps.sign.outputs.apk }}
+          name: Android-MCP-Agent-signed
+          path: |
+            Android-MCP-Agent.apk
+            Android-MCP-Agent.apk.sha256
           if-no-files-found: error
-      - name: Prepare signing utility
-        if: steps.sign.outputs.configured == 'false'
+      - name: Publish signed APK for direct installation
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p signing-tools
-          cp "$ANDROID_HOME/build-tools/35.0.0/lib/apksigner.jar" signing-tools/
-      - uses: actions/upload-artifact@v4
-        if: steps.sign.outputs.configured == 'false'
-        with:
-          name: apksigner-tool
-          path: signing-tools/apksigner.jar
-          if-no-files-found: warn
+          version="$(sed -n "s/.*versionName '\\([^']*\\)'.*/\\1/p" app/build.gradle | head -n 1)"
+          tag="v$version-$(git rev-parse --short=8 HEAD)"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release exists; preserving previous assets."
+          else
+            gh release create "$tag" Android-MCP-Agent.apk Android-MCP-Agent.apk.sha256 \
+              --target "$GITHUB_SHA" --title "Android MCP $version" --notes "Persistent signing certificate. See README."
+          fi

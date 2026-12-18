@@ -26,7 +26,7 @@ public final class TunnelService extends Service implements Bridge {
     static volatile boolean ready=false;
     private volatile String lastDiagnostic="";
     private volatile boolean adbVerified=false;
-    private volatile boolean active=false, allowInput=false;
+    private volatile boolean active=false, allowInput=false, allowShell=false;
     private volatile Session session;
     private final Handler main=new Handler(Looper.getMainLooper());
     private final ExecutorService commands=Executors.newSingleThreadExecutor();
@@ -59,6 +59,7 @@ public final class TunnelService extends Service implements Bridge {
         }
         lastDiagnostic="";adbVerified=false;ready=false;
         allowInput=i.getBooleanExtra("input",false);
+        allowShell=i.getBooleanExtra("shell",false);
         active=true;running=true;status="Подключение";
         startForeground(ID,note(status));
         tunnel.execute(()->{
@@ -132,16 +133,35 @@ public final class TunnelService extends Service implements Bridge {
         Future<String> f;
         try {f=commands.submit(()->execute(name,new JSONObject(args)));}
         catch(RejectedExecutionException e){return fail("Session stopped");}
-        try{return f.get(25,TimeUnit.SECONDS);}
-        catch(TimeoutException e){f.cancel(true);main.post(()->end("ADB timeout"));return fail("ADB timeout; session stopped");}
+        int timeout=25;
+        if(name.equals("adb_install")||name.equals("adb_push"))timeout=100;
+        else if(name.equals("adb_shell")){try{timeout=Math.max(1,Math.min(90,new JSONObject(args).optInt("timeout_seconds",30)));}catch(Exception ignored){}}
+        try{return f.get(timeout,TimeUnit.SECONDS);}
+        catch(TimeoutException e){f.cancel(true);return fail("ADB operation timed out. Check result before retrying.");}
         catch(InterruptedException e){f.cancel(true);Thread.currentThread().interrupt();return fail("Interrupted");}
-        catch(ExecutionException e){return fail("ADB command failed: "+e.getCause().getClass().getSimpleName());}
+        catch(ExecutionException e){
+            Throwable cause=e.getCause();String msg=cause.getMessage();
+            if(name.startsWith("adb_")&&msg!=null)return fail("ADB: "+msg.substring(0,Math.min(400,msg.length())));
+            return fail("ADB command failed: "+cause.getClass().getSimpleName());
+        }
     }
     private String execute(String name,JSONObject a)throws Exception{
         if(!active)throw new IOException("Stopped");
         LocalAdb adb=LocalAdb.get();
         if(!adb.isConnected())return fail("ADB disconnected; reconnect locally");
-        if(name.equals("device_info"))return ok(Build.MANUFACTURER+" "+Build.MODEL+"; Android "+Build.VERSION.RELEASE+"; ADB connected; input="+allowInput);
+        if(name.equals("device_info"))return ok(Build.MANUFACTURER+" "+Build.MODEL+"; Android "+Build.VERSION.RELEASE+"; ADB connected; input="+allowInput+"; shell="+allowShell);
+        if(name.equals("agent_info"))return ok(new AdbOperations(this,adb).agentInfo().toString());
+        if(name.startsWith("adb_")){
+            if(!allowShell)return fail("Enable Full ADB access on the phone and reconnect");
+            AdbOperations ops=new AdbOperations(this,adb);
+            switch(name){
+                case "adb_shell": {AdbOperations.Result r=ops.shell(a.getString("command"));return reply(r.exit==0,r.json().toString());}
+                case "adb_push": return ok(ops.push(a).toString());
+                case "adb_pull": return ok(ops.pull(a.getString("path")).toString());
+                case "adb_install": {AdbOperations.Result r=ops.install(a);return reply(r.exit==0,r.json().toString());}
+                default: return fail("Unknown ADB operation");
+            }
+        }
         if(getSystemService(KeyguardManager.class).isKeyguardLocked()||!getSystemService(PowerManager.class).isInteractive())return fail("Unlock and wake phone manually");
         if(!allowInput&&!Set.of("get_screen","get_ui_tree","list_apps").contains(name))return fail("Input not authorized for this session");
         DisplayMetrics m=new DisplayMetrics();getSystemService(WindowManager.class).getDefaultDisplay().getRealMetrics(m);

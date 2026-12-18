@@ -43,6 +43,11 @@ type toolSpec struct {
 	readOnly bool
 }
 var tools = []toolSpec{
+    {"agent_info","Return MCP agent version, version code and certificate SHA-256.",`{"type":"object","additionalProperties":false}`,true},
+    {"adb_shell","Run an arbitrary Android device-side shell command as the authorized ADB shell user. Returns stdout, stderr and exit code. Full ADB access must be enabled locally.",`{"type":"object","properties":{"command":{"type":"string","minLength":1,"maxLength":8192},"timeout_seconds":{"type":"integer","minimum":1,"maximum":90}},"required":["command"],"additionalProperties":false}`,false},
+    {"adb_push","Copy a file to an absolute Android path. Supply either data_base64 up to 1 MiB, or HTTPS url and SHA-256 up to 256 MiB.",`{"type":"object","properties":{"path":{"type":"string","maxLength":1024},"data_base64":{"type":"string","maxLength":1400000},"url":{"type":"string","maxLength":2048},"sha256":{"type":"string","maxLength":64}},"required":["path"],"additionalProperties":false}`,false},
+    {"adb_pull","Read an Android file accessible to ADB shell, up to 1 MiB; returns base64 and SHA-256.",`{"type":"object","properties":{"path":{"type":"string","maxLength":1024}},"required":["path"],"additionalProperties":false}`,true},
+    {"adb_install","Install or update an APK with Android Package Manager. Supply an existing absolute Android path, or HTTPS URL and SHA-256. A self-update may disconnect the session; Android may require device approval.",`{"type":"object","properties":{"path":{"type":"string","maxLength":1024},"url":{"type":"string","maxLength":2048},"sha256":{"type":"string","maxLength":64}},"additionalProperties":false}`,false},
 	{"device_info", "Return Android model, OS and ADB connection status.", `{"type":"object","additionalProperties":false}`, true},
 	{"list_apps", "List launchable installed applications and package names.", `{"type":"object","additionalProperties":false}`, true},
 	{"open_app", "Launch an installed app by package name via ADB.", `{"type":"object","properties":{"package":{"type":"string","maxLength":150}},"required":["package"],"additionalProperties":false}`, false},
@@ -124,7 +129,7 @@ func (s *Session) Run(tunnelID,apiKey,organizationID string,bridge Bridge) error
 	if bridge==nil || s.ctx.Err()!=nil {return errors.New("session canceled or bridge unavailable")}
 	if !tunnelIDPattern.MatchString(tunnelID) { return errors.New("TUNNEL:invalid_id") }
 	if strings.TrimSpace(apiKey)=="" { return errors.New("TUNNEL:missing_key") }
-	server:=mcp.NewServer(&mcp.Implementation{Name:"android-mcp-agent",Version:"0.2.0"},nil)
+	server:=mcp.NewServer(&mcp.Implementation{Name:"android-mcp-agent",Version:"0.2.3"},nil)
 	var calls sync.Mutex
 	for _,spec:=range tools{
 		spec:=spec
@@ -136,7 +141,10 @@ func (s *Session) Run(tunnelID,apiKey,organizationID string,bridge Bridge) error
 			if ctx.Err()!=nil||s.ctx.Err()!=nil{return failed("session inactive"),nil}
 			args:=req.Params.Arguments
 			if len(args)==0{args=json.RawMessage(`{}`)}
-			if len(args)>4096||!json.Valid(args){return failed("invalid arguments"),nil}
+			limit:=4096
+			if spec.name=="adb_shell"||spec.name=="adb_install"{limit=16384}
+			if spec.name=="adb_push"{limit=1450000}
+			if len(args)>limit||!json.Valid(args){return failed("invalid arguments"),nil}
 			raw:=bridge.Call(spec.name,string(args))
 			if s.ctx.Err()!=nil||ctx.Err()!=nil{return failed("session inactive"),nil}
 			var r reply

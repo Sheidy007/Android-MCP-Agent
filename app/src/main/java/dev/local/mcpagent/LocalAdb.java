@@ -58,7 +58,7 @@ final class LocalAdb extends AbsAdbConnectionManager {
         if(ok)LocalStore.prefs().edit().putInt("adb_port",port).apply();
         return ok;
     }
-    // No generic shell tool is exposed to MCP; callers supply fixed commands.
+    // Fixed UI tools and raw ADB services.
     byte[] readService(String service, int max) throws Exception {
         if (service.getBytes(StandardCharsets.UTF_8).length > 100)
             throw new IOException("ADB command too long for LibADB 3.1.1");
@@ -75,6 +75,8 @@ final class LocalAdb extends AbsAdbConnectionManager {
     String shell(String cmd) throws Exception {
         return new String(readService("shell:" + cmd, 128 * 1024), StandardCharsets.UTF_8).trim();
     }
+    AdbStream service(String destination)throws Exception{return openStream(destination);}
+    int maxData()throws Exception{return getAdbConnection().getMaxData();}
     // Minimal RFC 5280 self-signed certificate using standard Java crypto.
     private static Certificate selfSigned(KeyPair pair) throws Exception {
         byte[] alg = {0x30,0x0d,0x06,0x09,0x2a,(byte)0x86,0x48,(byte)0x86,(byte)0xf7,0x0d,0x01,0x01,0x0b,0x05,0x00};

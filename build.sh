@@ -10,5 +10,5 @@ go install golang.org/x/mobile/cmd/gomobile golang.org/x/mobile/cmd/gobind
 go mod tidy
 gomobile init
 gomobile bind -target=android/arm64,android/amd64 -androidapi 30 -trimpath -o app/libs/agentbridge.aar ./mobilebridge
-gradle --no-daemon :app:assembleDebug
-printf '\nAPK: %s\n' "$PWD/app/build/outputs/apk/debug/app-debug.apk"
+gradle --no-daemon :app:assembleRelease
+printf '\nAPK: %s\n' "$PWD/app/build/outputs/apk/release/app-release-unsigned.apk"

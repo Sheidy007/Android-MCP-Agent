@@ -27,7 +27,7 @@ public final class MainActivity extends Activity {
     private LinearLayout root,advanced;
     private TextView adbState,tunnelState,headline,primary,adbButton,diagnostic,more,saved;
     private EditText tunnelId,key,port,pairPort,pin;
-    private Switch remember,input;
+    private Switch remember,input,fullAdb;
     private boolean busy=false,adbConnected=false,advancedOpen=false;
     private String localMessage="";
     private final Runnable refresh=new Runnable(){public void run(){update();main.postDelayed(this,800);}};
@@ -51,7 +51,7 @@ public final class MainActivity extends Activity {
         top.addView(mark,new LinearLayout.LayoutParams(dp(48),dp(48)));
         LinearLayout titles=vertical();LinearLayout.LayoutParams titleParams=new LinearLayout.LayoutParams(0,-2,1);titleParams.leftMargin=dp(14);
         titles.addView(text("Android MCP",25,INK,true));titles.addView(text("LOCAL DEVICE AGENT",10,MUTED,true));
-        top.addView(titles,titleParams);TextView ver=text("0.2.2",11,MUTED,true);top.addView(ver);root.addView(top);
+        top.addView(titles,titleParams);TextView ver=text("0.2.3",11,MUTED,true);top.addView(ver);root.addView(top);
         space(root,22);
 
         LinearLayout hero=panel(root,24,HIGH,20);
@@ -107,6 +107,8 @@ public final class MainActivity extends Activity {
         space(config,12);
         remember=toggle(config,"Запомнить API Key",LocalStore.prefs().getBoolean("remember",true));
         input=toggle(config,"Управление экраном",LocalStore.prefs().getBoolean("input_enabled",true));
+        fullAdb=toggle(config,"Полный ADB-доступ",LocalStore.prefs().getBoolean("full_adb",false));
+        config.addView(text("Shell, файлы и установка APK. Разрешение действует до остановки MCP, без запросов на каждую команду.",12,MUTED,false));
         try{if(remember.isChecked())key.setText(LocalStore.getSecret("runtime_key"));}catch(Exception e){localMessage="Введи API Key заново.";}
         space(config,10);addButton(config,"Сохранить настройки",SECONDARY,PRIMARY,()->saveSettings(true));
         saved=text("",12,MUTED,false);config.addView(saved);
@@ -165,7 +167,7 @@ public final class MainActivity extends Activity {
         try{
             LocalStore.putSecret("runtime_key",remember.isChecked()?secret:"");
             LocalStore.prefs().edit().putString("tunnel_id",id).remove("organization")
-                .putBoolean("remember",remember.isChecked()).putBoolean("input_enabled",input.isChecked()).apply();
+                .putBoolean("remember",remember.isChecked()).putBoolean("input_enabled",input.isChecked()).putBoolean("full_adb",fullAdb.isChecked()).apply();
             saved.setText(remember.isChecked()?"Настройки сохранены":"API Key не сохраняется");
             if(notify)toast("Настройки сохранены");return true;
         }catch(Exception e){toast("Ошибка сохранения настроек");return false;}
@@ -173,7 +175,7 @@ public final class MainActivity extends Activity {
     private void startTunnel(){
         if(TunnelService.running)return;
         Intent i=new Intent(this,TunnelService.class).setAction(TunnelService.START)
-            .putExtra("id",value(tunnelId)).putExtra("key",value(key)).putExtra("input",input.isChecked());
+            .putExtra("id",value(tunnelId)).putExtra("key",value(key)).putExtra("input",input.isChecked()).putExtra("shell",fullAdb.isChecked());
         try{startForegroundService(i);localMessage="Запущено до ручной остановки";}catch(Exception e){localMessage="Ошибка запуска: "+e.getClass().getSimpleName();}update();
     }
     private void connectAdb(boolean thenStart){
