@@ -46,11 +46,12 @@ public final class MainActivity extends Activity {
         });
         scroll.addView(root);setContentView(scroll);
         LinearLayout top=new LinearLayout(this);top.setGravity(Gravity.CENTER_VERTICAL);
-        TextView mark=text("M",22,ON_PRIMARY,true);mark.setGravity(Gravity.CENTER);mark.setBackground(shape(PRIMARY,16,0));
+        ImageView mark=new ImageView(this);mark.setImageResource(R.drawable.ic_launcher_badge);
+        mark.setScaleType(ImageView.ScaleType.FIT_CENTER);mark.setContentDescription("Android MCP");
         top.addView(mark,new LinearLayout.LayoutParams(dp(48),dp(48)));
         LinearLayout titles=vertical();LinearLayout.LayoutParams titleParams=new LinearLayout.LayoutParams(0,-2,1);titleParams.leftMargin=dp(14);
         titles.addView(text("Android MCP",25,INK,true));titles.addView(text("LOCAL DEVICE AGENT",10,MUTED,true));
-        top.addView(titles,titleParams);TextView ver=text("0.2.1",11,MUTED,true);top.addView(ver);root.addView(top);
+        top.addView(titles,titleParams);TextView ver=text("0.2.2",11,MUTED,true);top.addView(ver);root.addView(top);
         space(root,22);
 
         LinearLayout hero=panel(root,24,HIGH,20);

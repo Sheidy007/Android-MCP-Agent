@@ -43,7 +43,7 @@ public final class TunnelService extends Service implements Bridge {
         int f=PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE;
         PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),f);
         PendingIntent stop=PendingIntent.getService(this,1,new Intent(this,TunnelService.class).setAction(STOP),f);
-        return new Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.ic_dialog_info)
+        return new Notification.Builder(this,CHANNEL).setSmallIcon(R.drawable.ic_status_mcp)
                 .setContentTitle("Android ADB MCP — активная сессия").setContentText(text)
                 .setContentIntent(open).setOngoing(true).addAction(new Notification.Action.Builder(null,"STOP",stop).build()).build();
     }
