@@ -28,7 +28,7 @@ type Session struct {
 	mu sync.Mutex
 }
 func NewSession() *Session {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	ctx, cancel := context.WithCancel(context.Background())
 	return &Session{ctx:ctx,cancel:cancel}
 }
 func (s *Session) Stop(){s.once.Do(s.cancel)}
@@ -84,6 +84,10 @@ type diagnosticWriter struct {
 }
 func (d *diagnosticWriter) Write(p []byte) (int, error) {
     raw := string(p)
+    if strings.Contains(raw,"poller recovered; polling operational"){
+        d.clear()
+        d.bridge.State("ready")
+    }
     if strings.Contains(raw, "level=WARN") || strings.Contains(raw, "level=ERROR") {
         code := diagnosticCategory(raw)
         if code != "unknown" {
@@ -120,7 +124,7 @@ func (s *Session) Run(tunnelID,apiKey,organizationID string,bridge Bridge) error
 	if bridge==nil || s.ctx.Err()!=nil {return errors.New("session canceled or bridge unavailable")}
 	if !tunnelIDPattern.MatchString(tunnelID) { return errors.New("TUNNEL:invalid_id") }
 	if strings.TrimSpace(apiKey)=="" { return errors.New("TUNNEL:missing_key") }
-	server:=mcp.NewServer(&mcp.Implementation{Name:"android-mcp-agent",Version:"0.1.2"},nil)
+	server:=mcp.NewServer(&mcp.Implementation{Name:"android-mcp-agent",Version:"0.2.0"},nil)
 	var calls sync.Mutex
 	for _,spec:=range tools{
 		spec:=spec
@@ -153,7 +157,7 @@ func (s *Session) Run(tunnelID,apiKey,organizationID string,bridge Bridge) error
 	bridge.State("connecting")
 	client,err:=tunnelclient.New(tunnelclient.Config{
 		TunnelID:tunnelID, APIKey:apiKey, OrganizationID:organizationID,
-		LogWriter:logs, LogLevel:slog.LevelWarn,
+		LogWriter:logs, LogLevel:slog.LevelInfo,
 	},tt)
 	if err!=nil{return errors.New("TUNNEL:"+logs.category(err,"sdk_config"))}
 	go func(){
@@ -167,15 +171,12 @@ func (s *Session) Run(tunnelID,apiKey,organizationID string,bridge Bridge) error
 		defer cancel()
 		_ = client.Stop(ctx)
 	}()
-	ctx,cancel:=context.WithTimeout(s.ctx,60*time.Second)
-	err=client.WaitUntilReady(ctx)
-	cancel()
-	if err!=nil{
-		if s.ctx.Err()!=nil{return nil}
-		return errors.New("TUNNEL:"+logs.category(nil,"not_ready"))
-	}
-	logs.clear()
-	bridge.State("ready")
+	go func(){
+        if client.WaitUntilReady(s.ctx)==nil{
+            logs.clear()
+            bridge.State("ready")
+        }
+    }()
 	select{
 	case <-s.ctx.Done(): return nil
 	case <-client.Done(): return errors.New("TUNNEL:"+logs.category(nil,"sdk_stopped"))

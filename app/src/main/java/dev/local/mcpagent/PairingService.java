@@ -4,6 +4,7 @@ import android.app.*;
 import android.content.*;
 import android.graphics.drawable.Icon;
 import android.os.*;
+import io.github.muntashirakon.adb.android.AdbMdns;
 import java.util.UUID;
 import java.util.concurrent.*;
 import java.util.regex.Pattern;
@@ -22,6 +23,8 @@ public final class PairingService extends Service {
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private boolean active=false, submitting=false;
     private String nonce="";
+    private volatile int pairingPort=-1;
+    private AdbMdns discovery;
     private final Runnable timeout=()->finish("Время сопряжения истекло",false);
 
     static void createChannel(Context c){
@@ -50,9 +53,9 @@ public final class PairingService extends Service {
                 .setVisibility(Notification.VISIBILITY_SECRET).setContentIntent(open)
                 .setOnlyAlertOnce(true).setOngoing(ongoing).setAutoCancel(!ongoing);
         if(ask){
-            RemoteInput input=new RemoteInput.Builder(KEY).setLabel("Порт и код, через пробел").build();
+            RemoteInput input=new RemoteInput.Builder(KEY).setLabel(pairingPort>0?"6 цифр":"Код или порт и код").build();
             Notification.Action.Builder reply=new Notification.Action.Builder((Icon)null,
-                    "Ввести порт и код",action(REPLY,431,true)).addRemoteInput(input);
+                    "Ввести код",action(REPLY,431,true)).addRemoteInput(input);
             if(Build.VERSION.SDK_INT>=31)reply.setAuthenticationRequired(true);
             b.addAction(reply.build());
         }
@@ -70,9 +73,16 @@ public final class PairingService extends Service {
             if(active)return START_NOT_STICKY;
             if(TunnelService.running){stopSelf();return START_NOT_STICKY;}
             active=true;running=true;submitting=false;nonce=UUID.randomUUID().toString();
-            status="Открой Wireless debugging → Сопряжение с помощью кода. Введи порт и 6 цифр в уведомлении.";
+            pairingPort=-1;
+            status="Открой беспроводную отладку → Сопряжение с помощью кода. Введи 6 цифр через уведомление.";
             startForeground(ID,notification(status,true,true));
-            main.postDelayed(timeout,180000L);
+            discovery=new AdbMdns(this,AdbMdns.SERVICE_TYPE_TLS_PAIRING,(address,port)->main.post(()->{
+                if(!active)return;
+                pairingPort=port;
+                if(port>0&&!submitting)update("Порт найден автоматически. Введи 6 цифр из настроек.",true);
+            }));
+            try{discovery.start();}catch(Exception ignored){}
+            main.postDelayed(timeout,300000L);
             return START_NOT_STICKY;
         }
         if(!active){stopSelf();return START_NOT_STICKY;}
@@ -84,18 +94,26 @@ public final class PairingService extends Service {
         }
         Bundle input=RemoteInput.getResultsFromIntent(i);
         CharSequence value=input==null?null:input.getCharSequence(KEY);
-        Matcher match=Pattern.compile("^\\s*(\\d{1,5})\\s+(\\d{6})\\s*$").matcher(value==null?"":value);
-        if(!match.matches()){update("Формат: порт, пробел, 6 цифр. Используй текущие данные из настроек.",true);return START_NOT_STICKY;}
-        int port=Integer.parseInt(match.group(1));
-        if(port<1||port>65535){update("Недопустимый порт. Проверь данные в настройках.",true);return START_NOT_STICKY;}
-        String pin=match.group(2);
+        String entered=value==null?"":value.toString().trim();
+        Matcher match=Pattern.compile("^(\\d{1,5})\\s+(\\d{6})$").matcher(entered);
+        final int port;final String pin;
+        if(match.matches()){port=Integer.parseInt(match.group(1));pin=match.group(2);}
+        else if(entered.matches("[0-9]{6}")&&pairingPort>0){port=pairingPort;pin=entered;}
+        else{update("Введи 6 цифр. Если порт не найден автоматически: порт, пробел, код.",true);return START_NOT_STICKY;}
+        if(port<1||port>65535){update("Недопустимый порт.",true);return START_NOT_STICKY;}
         submitting=true;update("Выполняется локальное ADB-сопряжение…",false);
         worker.execute(()->{
             boolean success=false;
             String message;
             try{
                 success=LocalAdb.get().pairSelf(port,pin);
-                message=success?"Сопряжение успешно. Вернись в APK и введи порт ADB TLS.":"Сопряжение отклонено. Открой новый код и повтори ввод.";
+                if(success){
+                    LocalStore.prefs().edit().putBoolean("paired",true).apply();
+                    try{
+                        boolean connected=LocalAdb.get().autoConnectSelf(this);
+                        message=connected?"ADB подключён. Вернись в приложение и нажми Подключить.":"Сопряжено. Вернись в приложение для подключения ADB.";
+                    }catch(Exception e){message="Сопряжено. Вернись в приложение для подключения ADB.";}
+                }else message="Сопряжение отклонено. Открой новый код и повтори ввод.";
             }catch(Exception|LinkageError e){
                 message="Ошибка ADB: "+e.getClass().getSimpleName()+". Проверь новый код и порт.";
             }
@@ -114,6 +132,7 @@ public final class PairingService extends Service {
     @Override public void onDestroy(){
         if(active)status="Сопряжение остановлено";
         active=false;running=false;main.removeCallbacksAndMessages(null);
+        if(discovery!=null)try{discovery.stop();}catch(Exception ignored){}
         worker.shutdownNow();super.onDestroy();
     }
 }

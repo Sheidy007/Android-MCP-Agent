@@ -23,6 +23,7 @@ public final class TunnelService extends Service implements Bridge {
     static final String START="dev.local.mcpagent.START", STOP="dev.local.mcpagent.STOP";
     static volatile String status="Остановлен";
     static volatile boolean running=false;
+    static volatile boolean ready=false;
     private volatile String lastDiagnostic="";
     private volatile boolean adbVerified=false;
     private volatile boolean active=false, allowInput=false;
@@ -57,11 +58,10 @@ public final class TunnelService extends Service implements Bridge {
         if(key==null||key.isEmpty()){
             status="Ошибка: отсутствует runtime API Key";stopSelf();return START_NOT_STICKY;
         }
-        lastDiagnostic="";adbVerified=false;
+        lastDiagnostic="";adbVerified=false;ready=false;
         allowInput=i.getBooleanExtra("input",false);
         active=true;running=true;status="Подключение";
         startForeground(ID,note(status));
-        main.postDelayed(()->end("Сессия завершена по таймеру"),30*60*1000L);
         tunnel.execute(()->{
             try {
                 if(!active)return;
@@ -86,15 +86,14 @@ public final class TunnelService extends Service implements Bridge {
     }
     private void end(String why){
         if(!active){stopSelf();return;}
-        status=why;active=false;running=false;
+        status=why;active=false;running=false;ready=false;
         Session s=session;if(s!=null)s.stop();
         stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();
     }
     @Override public void onDestroy(){
-        active=false;running=false;main.removeCallbacksAndMessages(null);
+        active=false;running=false;ready=false;main.removeCallbacksAndMessages(null);
         Session s=session;if(s!=null)s.stop();
         commands.shutdownNow();tunnel.shutdownNow();
-        new Thread(()->{try{LocalAdb.get().disconnect();}catch(Exception ignored){}},"adb-close").start();
         super.onDestroy();
     }
     @Override public void state(String value){
@@ -102,9 +101,9 @@ public final class TunnelService extends Service implements Bridge {
             if(!active)return;
             if(value.startsWith("diagnostic:")){
                 lastDiagnostic=diagnosticText(value.substring(11));
-                status=lastDiagnostic;
+                status=lastDiagnostic;ready=false;
             }else if(value.equals("ready")){
-                lastDiagnostic="";status="Туннель подключён";
+                lastDiagnostic="";status="Туннель подключён";ready=true;
             }else if(lastDiagnostic.isEmpty()){status="Подключение к OpenAI";}
 
             getSystemService(NotificationManager.class).notify(ID,note(status));
@@ -121,7 +120,7 @@ public final class TunnelService extends Service implements Bridge {
             case "tls"->"TLS: проверь системное время и сертификаты сети";
             case "dns"->"DNS: не удаётся разрешить адрес OpenAI";
             case "network"->"Сетевая ошибка подключения к OpenAI";
-            case "timeout","not_ready"->"Нет подтверждённого ответа OpenAI за 60 секунд";
+            case "timeout","not_ready"->"Ожидание ответа OpenAI — повтор подключения";
             case "sdk_config"->"Ошибка конфигурации Go SDK";
             case "sdk_start"->"Ошибка запуска Go SDK";
             case "sdk_stopped"->"Go SDK завершил работу";

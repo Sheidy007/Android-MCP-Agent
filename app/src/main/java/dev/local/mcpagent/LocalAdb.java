@@ -1,6 +1,14 @@
 package dev.local.mcpagent;
 
 import android.os.Build;
+import android.content.Context;
+import android.util.Base64;
+import io.github.muntashirakon.adb.android.AdbMdns;
+import java.security.KeyFactory;
+import java.security.spec.PKCS8EncodedKeySpec;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.net.InetAddress;
 import io.github.muntashirakon.adb.AbsAdbConnectionManager;
 import io.github.muntashirakon.adb.AdbStream;
 import java.io.ByteArrayOutputStream;
@@ -21,7 +29,7 @@ import java.util.Locale;
 import java.util.TimeZone;
 import javax.security.auth.x500.X500Principal;
 
-/** Loopback-only ADB. Identity is held in RAM until Android kills the process. */
+/** Loopback-only ADB. The identity persists in encrypted local settings. */
 final class LocalAdb extends AbsAdbConnectionManager {
     private static LocalAdb instance;
     private final KeyPair identity;
@@ -34,10 +42,16 @@ final class LocalAdb extends AbsAdbConnectionManager {
         setApi(Build.VERSION.SDK_INT);
         setHostAddress("127.0.0.1");
         setTimeout(12, TimeUnit.SECONDS);
-        KeyPairGenerator g = KeyPairGenerator.getInstance("RSA");
-        g.initialize(2048);
-        identity = g.generateKeyPair();
-        cert = selfSigned(identity);
+        String stored=LocalStore.getSecret("adb_private"), certificate=LocalStore.get("adb_certificate","");
+        if(!stored.isEmpty()&&!certificate.isEmpty()){
+            cert=CertificateFactory.getInstance("X.509").generateCertificate(new ByteArrayInputStream(Base64.decode(certificate,Base64.NO_WRAP)));
+            identity=new KeyPair(cert.getPublicKey(),KeyFactory.getInstance("RSA").generatePrivate(new PKCS8EncodedKeySpec(Base64.decode(stored,Base64.NO_WRAP))));
+        }else{
+            KeyPairGenerator g=KeyPairGenerator.getInstance("RSA");g.initialize(2048);
+            identity=g.generateKeyPair();cert=selfSigned(identity);
+            LocalStore.putSecret("adb_private",Base64.encodeToString(identity.getPrivate().getEncoded(),Base64.NO_WRAP));
+            LocalStore.prefs().edit().putString("adb_certificate",Base64.encodeToString(cert.getEncoded(),Base64.NO_WRAP)).commit();
+        }
     }
     @Override protected PrivateKey getPrivateKey() { return identity.getPrivate(); }
     @Override protected Certificate getCertificate() { return cert; }
@@ -45,7 +59,24 @@ final class LocalAdb extends AbsAdbConnectionManager {
     boolean pairSelf(int port, String code) throws Exception { return pair("127.0.0.1", port, code); }
     boolean connectSelf(int port) throws Exception {
         if (isConnected()) disconnect();
-        return connect("127.0.0.1", port);
+        boolean ok=connect("127.0.0.1", port);
+        if(ok)LocalStore.prefs().edit().putInt("adb_port",port).apply();
+        return ok;
+    }
+    static int discover(Context context,String type,long timeout)throws Exception{
+        CountDownLatch latch=new CountDownLatch(1);
+        AtomicInteger found=new AtomicInteger(-1);
+        AdbMdns mdns=new AdbMdns(context.getApplicationContext(),type,(InetAddress address,int port)->{
+            if(address!=null&&port>0&&port<=65535){found.set(port);latch.countDown();}
+        });
+        try{mdns.start();latch.await(timeout,TimeUnit.MILLISECONDS);return found.get();}
+        finally{mdns.stop();}
+    }
+    synchronized boolean autoConnectSelf(Context context)throws Exception{
+        if(isConnected())return true;
+        int port=discover(context,AdbMdns.SERVICE_TYPE_TLS_CONNECT,6000);
+        if(port>0)return connectSelf(port);
+        return false;
     }
     // No generic shell tool is exposed to MCP; callers supply fixed commands.
     byte[] readService(String service, int max) throws Exception {
