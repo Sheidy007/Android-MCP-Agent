@@ -19,7 +19,7 @@ public final class MainActivity extends Activity {
     private EditText pairPort,code,adbPort,id,key; private CheckBox consent,enableInput;
     private volatile boolean busy=false; private String adbStatus="ADB: не проверен";
     private final Runnable refresh=new Runnable(){public void run(){
-        status.setText(adbStatus+"\nMCP: "+TunnelService.status);main.postDelayed(this,1000);
+        status.setText(adbStatus+"\nСопряжение: "+PairingService.status+"\nMCP: "+TunnelService.status);main.postDelayed(this,1000);
     }};
     @Override public void onCreate(Bundle saved){
         super.onCreate(saved);getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
@@ -28,12 +28,13 @@ public final class MainActivity extends Activity {
         label("Android ADB MCP",26);label("ADB → MCP → OpenAI Secure Tunnel",15);
         status=label("ADB: не проверен",16);status.setPadding(0,dp(12),0,dp(12));
         label("1. Сопряжение Wireless Debugging",19);
-        label("Android 11+. В параметрах разработчика включи беспроводную отладку. Открой «Сопряжение с помощью кода» в режиме разделённого экрана, чтобы окно не закрылось.",14);
+        label("Включи беспроводную отладку. Для сопряжения без переключения приложений используй уведомление. Ручной ввод ниже оставлен как запасной вариант.",14);
+        button("Сопряжение через уведомление",this::pairViaNotification);
         button("Параметры разработчика",()->{try{startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));}catch(Exception e){toast("Открой параметры разработчика вручную");}});
         pairPort=field("Порт СОПРЯЖЕНИЯ (не порт ADB)",InputType.TYPE_CLASS_NUMBER,false);
         code=field("Код из 6 цифр",InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_VARIATION_PASSWORD,true);
         button("PAIR с 127.0.0.1",()->{
-            if(TunnelService.running){toast("Сначала останови MCP");return;}
+            if(TunnelService.running||PairingService.running){toast("Сначала заверши активную сессию или сопряжение");return;}
             try{int port=port(pairPort);String pin=value(code);if(!pin.matches("[0-9]{6}"))throw new IllegalArgumentException("Нужны 6 цифр");code.setText("");
                 task(()->LocalAdb.get().pairSelf(port,pin)?"ADB: сопряжение успешно":"ADB: ошибка сопряжения");
             }catch(Exception e){toast(e.getMessage());}
@@ -41,11 +42,11 @@ public final class MainActivity extends Activity {
         label("2. Подключение к adbd",19);label("На основном экране беспроводной отладки указан другой порт IP-адреса. Введи только этот порт.",14);
         adbPort=field("Порт ADB TLS",InputType.TYPE_CLASS_NUMBER,false);
         button("CONNECT с 127.0.0.1",()->{
-            if(TunnelService.running){toast("Сначала останови MCP");return;}
+            if(TunnelService.running||PairingService.running){toast("Сначала заверши активную сессию или сопряжение");return;}
             try{int port=port(adbPort);task(()->LocalAdb.get().connectSelf(port)?"ADB: подключён / "+LocalAdb.get().shell("id"):"ADB: подключение не установлено");}catch(Exception e){toast(e.getMessage());}
         });
         button("Проверка ADB (getprop)",()->{
-            if(TunnelService.running){toast("Сначала останови MCP");return;}
+            if(TunnelService.running||PairingService.running){toast("Сначала заверши активную сессию или сопряжение");return;}
             task(()->"ADB: "+LocalAdb.get().shell("getprop ro.product.model"));
         });
         label("3. OpenAI Secure MCP Tunnel",19);
@@ -62,8 +63,25 @@ public final class MainActivity extends Activity {
         label("Во время сессии Android показывает уведомление STOP. Приложение не обходит блокировку устройства или защищённые окна, не предоставляет произвольную shell-команду. После перезапуска процесса требуется новое сопряжение.",14);
         main.post(refresh);
     }
+    private void pairViaNotification(){
+        if(TunnelService.running||PairingService.running||busy){toast("Заверши активную операцию");return;}
+        if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED){
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},5);
+            toast("Разреши уведомления и снова нажми кнопку");return;
+        }
+        NotificationManager nm=getSystemService(NotificationManager.class);
+        if(!nm.areNotificationsEnabled()){toast("Включи уведомления приложения");return;}
+        PairingService.createChannel(this);
+        if(nm.getNotificationChannel(PairingService.CHANNEL).getImportance()==NotificationManager.IMPORTANCE_NONE){
+            toast("Включи канал уведомлений ADB pairing");return;
+        }
+        try{
+            startForegroundService(new Intent(this,PairingService.class).setAction(PairingService.START));
+            startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));
+        }catch(Exception e){toast("Открой параметры разработчика вручную");}
+    }
     private void start(){
-        if(TunnelService.running||busy){toast("Уже выполняется операция");return;}
+        if(TunnelService.running||PairingService.running||busy){toast("Уже выполняется операция");return;}
         if(!consent.isChecked()){toast("Подтверди разрешение на сессию");return;}
         String tunnel=value(id),secret=value(key);
         if(!tunnel.matches("tunnel_[A-Za-z0-9_-]{6,128}")||secret.isEmpty()){toast("Введи tunnel ID и ключ");return;}

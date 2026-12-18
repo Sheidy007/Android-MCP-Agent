@@ -8,7 +8,7 @@ GitHub Actions builds a debug APK and verifies its signature. After a successful
 
 ## Setup
 
-1. Enable Developer options and Wireless debugging. In split-screen, open Pair device with pairing code, enter the pairing port and six-digit code in the app, and press PAIR.
+1. Enable Developer options and Wireless debugging. In the app press **Сопряжение через уведомление**. Open Pair device with pairing code in Settings. Without switching apps, expand the agent notification, press **Ввести порт и код**, and reply with the pairing port followed by a space and the six-digit code (e.g. `37123 042193`, using your own values). A successful pairing is reported in the notification. Return to the app; the separate ADB connection port is still entered in step 2. Manual split-screen pairing remains available. The pairing notification expires after three minutes, contains no stored pairing code, and is never available as an MCP tool.
 2. Enter the separate Wireless Debugging connection port and press CONNECT. Check the ADB status.
 3. Create an OpenAI Secure MCP Tunnel and a dedicated tunnel runtime key. Enter the tunnel ID and key locally on the phone. Never commit credentials to this repository or send them in chat.
 4. Give explicit permission for the 30-minute session and, if needed, for remote input. Start MCP and allow its foreground notification.
