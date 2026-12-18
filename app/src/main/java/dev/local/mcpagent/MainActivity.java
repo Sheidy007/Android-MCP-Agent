@@ -8,6 +8,8 @@ import android.graphics.Color;
 import android.os.*;
 import android.provider.Settings;
 import android.text.InputType;
+import android.text.Editable;
+import android.text.TextWatcher;
 import android.view.*;
 import android.widget.*;
 import java.util.concurrent.*;
@@ -22,7 +24,7 @@ public final class MainActivity extends Activity {
         status.setText(adbStatus+"\nСопряжение: "+PairingService.status+"\nMCP: "+TunnelService.status);main.postDelayed(this,1000);
     }};
     @Override public void onCreate(Bundle saved){
-        super.onCreate(saved);getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        super.onCreate(saved);
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);
         root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(20),dp(18),dp(20),dp(24));root.setBackgroundColor(Color.rgb(244,246,250));scroll.addView(root);setContentView(scroll);
         label("Android ADB MCP",26);label("ADB → MCP → OpenAI Secure Tunnel",15);
@@ -55,6 +57,7 @@ public final class MainActivity extends Activity {
         organization=field("Organization ID (необязательно, org-...)",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS,false);
         label("При нескольких организациях укажи ID организации Platform, которой принадлежит туннель. Это не ID проекта и не ChatGPT workspace ID.",14);
         label("Ключ остаётся в памяти процесса. Используй выделенный ключ с правами только на туннель. Не отправляй ключ в чат.",14);
+        label("Скриншоты доступны, когда поля API Key и кода сопряжения пусты. При необходимости очисти их перед отправкой скриншота.",14);
         consent=new CheckBox(this);consent.setText("Разрешаю удалённо получать экран, структуру интерфейса и список приложений в течение 30 минут.");root.addView(consent);
         enableInput=new CheckBox(this);enableInput.setText("Разрешаю ADB-нажатия, жесты, запуск приложений и ввод текста.");root.addView(enableInput);
         button("START MCP",this::start);
@@ -63,7 +66,21 @@ public final class MainActivity extends Activity {
             TunnelService.status="Остановлен";adbStatus="ADB: после остановки требуется CONNECT";
         });
         label("Во время сессии Android показывает уведомление STOP. Приложение не обходит блокировку устройства или защищённые окна, не предоставляет произвольную shell-команду. После перезапуска процесса требуется новое сопряжение.",14);
+        TextWatcher secretWatcher=new TextWatcher(){
+            @Override public void beforeTextChanged(CharSequence s,int start,int count,int after){
+                if(after>0)getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            }
+            @Override public void onTextChanged(CharSequence s,int start,int before,int count){}
+            @Override public void afterTextChanged(Editable e){updateScreenshotProtection();}
+        };
+        key.addTextChangedListener(secretWatcher);code.addTextChangedListener(secretWatcher);
+        updateScreenshotProtection();
         main.post(refresh);
+    }
+    private void updateScreenshotProtection(){
+        boolean hasSecret=key.length()>0||code.length()>0;
+        if(hasSecret)getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
     }
     private void pairViaNotification(){
         if(TunnelService.running||PairingService.running||busy){toast("Заверши активную операцию");return;}
