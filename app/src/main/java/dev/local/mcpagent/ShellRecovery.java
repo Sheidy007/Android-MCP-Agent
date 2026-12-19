@@ -15,5 +15,8 @@ final class ShellRecovery {
         delay=Math.min(60000,delay*2);
     }
     synchronized void succeeded(){if(enabled){next=0;delay=2000;}}
+    // A real transport or screen-state change may bring back ADB early. Keep the
+    // exponential delay for subsequent failures, and never reauthorize STOP.
+    synchronized void retryNow(){if(enabled)next=0;}
     synchronized long remaining(long now){return enabled?Math.max(0,next-now):0;}
 }

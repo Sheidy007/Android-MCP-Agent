@@ -21,13 +21,21 @@ final class LocalShellClient implements Closeable {
     private final Binder lease=new Binder();
     private final CountDownLatch attached=new CountDownLatch(1);
     private final String nonce;
+    private final java.util.function.Consumer<LocalShellClient> onDeath;
+    private final IBinder.DeathRecipient deathRecipient=this::binderDied;
     private volatile IBinder remote;
     private volatile boolean closed;
-    private LocalShellClient(Context c){
-        context=c.getApplicationContext();
+    private LocalShellClient(Context c,java.util.function.Consumer<LocalShellClient> onDeath){
+        context=c.getApplicationContext();this.onDeath=onDeath;
         byte[] b=new byte[32];new SecureRandom().nextBytes(b);
         StringBuilder s=new StringBuilder();for(byte x:b)s.append(String.format(java.util.Locale.ROOT,"%02x",x&255));
         nonce=s.toString();
+    }
+    private void binderDied(){
+        boolean notify;
+        synchronized(this){notify=!closed;closed=true;remote=null;}
+        attached.countDown();
+        if(notify&&onDeath!=null)onDeath.accept(this);
     }
     static synchronized Bundle accept(String token,IBinder worker){
         LocalShellClient c=pending;
@@ -35,15 +43,18 @@ final class LocalShellClient implements Closeable {
             !java.security.MessageDigest.isEqual(c.nonce.getBytes(StandardCharsets.US_ASCII),token.getBytes(StandardCharsets.US_ASCII)))
             throw new SecurityException("No matching local activation");
         pending=null;
-        try{worker.linkToDeath(()->{c.remote=null;c.closed=true;},0);}
-        catch(RemoteException ex){throw new SecurityException("Shell worker died");}
-        c.remote=worker;
+        synchronized(c){
+            if(c.closed)throw new SecurityException("Local activation closed");
+            c.remote=worker;
+            try{worker.linkToDeath(c.deathRecipient,0);}
+            catch(RemoteException ex){c.remote=null;c.closed=true;c.attached.countDown();throw new SecurityException("Shell worker died");}
+        }
         Bundle result=new Bundle();result.putBinder("lease",c.lease);
         result.putInt("uid",android.os.Process.myUid());result.putInt("pid",android.os.Process.myPid());
         c.attached.countDown();return result;
     }
-    static LocalShellClient start(Context context,LocalAdb adb,boolean input,boolean shell)throws Exception{
-        LocalShellClient c=new LocalShellClient(context);
+    static LocalShellClient start(Context context,LocalAdb adb,boolean input,boolean shell,java.util.function.Consumer<LocalShellClient> onDeath)throws Exception{
+        LocalShellClient c=new LocalShellClient(context,onDeath);
         synchronized(LocalShellClient.class){
             if(pending!=null)throw new IOException("Local activation already pending");
             pending=c;
@@ -53,13 +64,13 @@ final class LocalShellClient implements Closeable {
             String apk=context.getApplicationInfo().sourceDir;
             if(!apk.startsWith("/")||apk.contains("\n"))throw new IOException("Invalid APK path");
             String quoted="'"+apk.replace("'","'\\''")+"'";
-            // The process is independent of adbd's command stream, but is
-            // bound to the live application by a Binder death recipient.
+            // Detached from the command stream, not Android's adbd process group.
+            // An OEM adbd restart may kill it; the app receives Binder death.
             String cmd="nohup setsid /system/bin/env CLASSPATH="+quoted+
                 " /system/bin/app_process /system/bin --nice-name=AndroidMCP-local dev.local.mcpagent.LocalShellMain "+
                 c.nonce+" "+android.os.Process.myUid()+" "+android.os.Process.myPid()+" "+(input?1:0)+" "+(shell?1:0)+
                 " </dev/null >/dev/null 2>&1 &";
-            try{AdbOperations.Result launch=new AdbOperations(context,adb).shell(cmd);if(launch.exit!=0)android.util.Log.w("AndroidMCP-local","Shell launch exit "+launch.exit);}catch(IOException ignored){
+            try{AdbOperations.Result launch=new AdbOperations(context,adb).shell(cmd,5,true);if(launch.exit!=0)android.util.Log.w("AndroidMCP-local","Shell launch exit "+launch.exit);}catch(IOException ignored){
                 // EOF does not prove that the launch failed. The handshake is authoritative.
             }
             if(!c.attached.await(12,TimeUnit.SECONDS)||!c.isAlive())throw new IOException("Local shell did not attach");
@@ -157,10 +168,14 @@ final class LocalShellClient implements Closeable {
         return invoke(new JSONObject().put("op","pull").put("path",path),null,1024*1024);
     }
     @Override public void close(){
-        closed=true;
-        synchronized(LocalShellClient.class){if(pending==this)pending=null;}
-        IBinder b=remote;remote=null;attached.countDown();
+        IBinder b;
+        synchronized(LocalShellClient.class){
+            if(pending==this)pending=null;
+            synchronized(this){closed=true;b=remote;remote=null;}
+        }
+        attached.countDown();
         if(b!=null){
+            try{b.unlinkToDeath(deathRecipient,0);}catch(Exception ignored){}
             Parcel d=Parcel.obtain();try{d.writeInterfaceToken(DESCRIPTOR);b.transact(STOP,d,null,IBinder.FLAG_ONEWAY);}
             catch(Exception ignored){}finally{d.recycle();}
         }

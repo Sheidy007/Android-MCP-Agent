@@ -35,6 +35,29 @@ public final class TunnelService extends Service implements Bridge {
     // Only enabled by Connect all or an explicit local activation in this
     // running foreground session. Never persisted, never enabled by MCP-only.
     private final ShellRecovery localRecovery=new ShellRecovery();
+    private volatile long fastRecoveryUntil=0, localLostAt=0, lastRecoveryMs=0;
+    private volatile int localRestarts=0;
+    private boolean screenReceiverRegistered=false;
+    private final BroadcastReceiver screenEvents=new BroadcastReceiver(){
+        @Override public void onReceive(Context context,Intent intent){
+            String action=intent.getAction();
+            if(!Intent.ACTION_SCREEN_ON.equals(action)&&!Intent.ACTION_SCREEN_OFF.equals(action))return;
+            if(!active||!manageAdb)return;
+            // Let USB reconfiguration settle briefly. Do not wake/unlock the display.
+            main.removeCallbacks(screenRecoveryHint);
+            main.postDelayed(screenRecoveryHint,350);
+        }
+    };
+    private final Runnable screenRecoveryHint=()->{
+        try{this.commands.execute(()->{
+            if(!this.active||!manageAdb)return;
+            fastRecoveryUntil=SystemClock.elapsedRealtime()+20000;
+            if(!localAlive())localRecovery.retryNow();
+            try{if(!LocalAdb.get().isConnected())this.lastAdbAttempt=0;}
+            catch(Exception|LinkageError ignored){}
+            maintainLocalTransport();
+        });}catch(RejectedExecutionException ignored){}
+    };
     private static volatile TunnelService instance;
     static boolean reconnectLocally(int port,java.util.function.BiConsumer<Boolean,String> callback){
         TunnelService s=instance;
@@ -94,11 +117,12 @@ public final class TunnelService extends Service implements Bridge {
             if(!active||!localRecovery.enabled())throw new IOException("сессия остановлена");
             localStatus=manual?"Активация локального shell":"Восстановление локального shell";
             closeFastUi();closeLocal();
-            LocalShellClient c=LocalShellClient.start(this,adb,allowInput,allowShell);
+            LocalShellClient c=LocalShellClient.start(this,adb,allowInput,allowShell,this::onLocalWorkerDied);
             synchronized(this){
                 // STOP and publication of the new worker are mutually exclusive.
                 if(!active||!localRecovery.enabled()){c.close();throw new IOException("сессия остановлена");}
                 localShell=c;localRecovery.succeeded();localStatus="активен";
+                if(localLostAt!=0){lastRecoveryMs=SystemClock.elapsedRealtime()-localLostAt;localLostAt=0;localRestarts++;}
             }
             return true;
         }catch(Exception|LinkageError e){
@@ -129,10 +153,42 @@ public final class TunnelService extends Service implements Bridge {
             if(active&&localRecovery.enabled())localStatus="Ожидание автовосстановления";
         }
     }
+    // A real Binder death is an immediate recovery signal; never replay the
+    // interrupted command. A stale callback cannot close a replacement worker.
+    private void onLocalWorkerDied(LocalShellClient dead){
+        try{commands.execute(()->{
+            if(!active||!localRecovery.enabled()||localShell!=dead||dead.isAlive())return;
+            if(localLostAt==0)localLostAt=SystemClock.elapsedRealtime();
+            fastRecoveryUntil=SystemClock.elapsedRealtime()+20000;
+            localRecovery.retryNow();lastAdbAttempt=0;
+            closeLocalIfSame(dead);
+            android.util.Log.i("AndroidMCP-local","Binder worker died; reconnecting authorized local transport");
+            // isConnected can lag a daemon restart. Verify a still-reported
+            // connection with a bounded, read-only shell command, never a user action.
+            try{
+                LocalAdb adb=LocalAdb.get();
+                if(adb.isConnected()){
+                    boolean healthy=false;
+                    try{healthy=new AdbOperations(this,adb).shell("true",2,false).exit==0;}
+                    catch(Exception ignored){}
+                    if(!healthy){adbVerified=false;try{adb.disconnect();}catch(Exception ignored){}}
+                }
+            }catch(Exception|LinkageError ignored){}
+            maintainLocalTransport();
+        });}catch(RejectedExecutionException ignored){}
+    }
     // This watchdog runs on the same serial executor as commands. It only
     // establishes a new transport; it never resubmits a user/tool operation.
     private void maintainLocalTransport(){
-        if(!active||localStarting||localAlive())return;
+        if(!active||localStarting)return;
+        if(localAlive()){
+            // The Binder worker can also outlive ADB. Restore ADB after a
+            // recent screen transition, without restarting a healthy worker.
+            if(manageAdb&&SystemClock.elapsedRealtime()<fastRecoveryUntil){
+                try{ensureAdb(LocalAdb.get());}catch(Exception|LinkageError ignored){}
+            }
+            return;
+        }
         final boolean recover;
         synchronized(this){
             if(!active||localStarting||localAlive())return;
@@ -164,7 +220,7 @@ public final class TunnelService extends Service implements Bridge {
     private final ScheduledExecutorService commands=Executors.newSingleThreadScheduledExecutor();
     private PowerManager.WakeLock wakeLock;
     private volatile long lastAdbAttempt=0;
-    private static final long ADB_RETRY_MS=15000;
+    private static final long ADB_RETRY_MS=15000, FAST_ADB_RETRY_MS=2000;
     private static final String RESUME="resume_session";
     private final ExecutorService tunnel=Executors.newSingleThreadExecutor();
     private static final String CHANNEL="adb_session";
@@ -236,6 +292,7 @@ public final class TunnelService extends Service implements Bridge {
             wakeLock=getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"AndroidMCP:ActiveSession");
             wakeLock.setReferenceCounted(false);wakeLock.acquire();
         }catch(RuntimeException e){end("Не удалось удерживать активную сессию");return START_NOT_STICKY;}
+        registerScreenRecovery();
         if(startAll)commands.execute(()->startLocalNow(true));
         commands.scheduleWithFixedDelay(this::maintainLocalTransport,0,2,TimeUnit.SECONDS);
         final String tunnelId=id,runtimeKey=key;
@@ -284,7 +341,8 @@ public final class TunnelService extends Service implements Bridge {
         if(!manageAdb)return false;
         closeFastUi();
         long now=SystemClock.elapsedRealtime();
-        if(lastAdbAttempt!=0&&now-lastAdbAttempt<ADB_RETRY_MS)return false;
+        long retryMs=now<fastRecoveryUntil?FAST_ADB_RETRY_MS:ADB_RETRY_MS;
+        if(lastAdbAttempt!=0&&now-lastAdbAttempt<retryMs)return false;
         lastAdbAttempt=now;
         int port=LocalStore.prefs().getInt("adb_port",0);
         try{
@@ -303,6 +361,19 @@ public final class TunnelService extends Service implements Bridge {
         String message=status+(localAlive()?"; локальный shell":localRecovery.enabled()?"; shell: восстановление":adbVerified?"":"; ADB: проверь сохранённый порт");
         getSystemService(NotificationManager.class).notify(ID,note(message));
     }
+    private void registerScreenRecovery(){
+        if(screenReceiverRegistered)return;
+        IntentFilter filter=new IntentFilter();filter.addAction(Intent.ACTION_SCREEN_OFF);filter.addAction(Intent.ACTION_SCREEN_ON);
+        try{
+            if(Build.VERSION.SDK_INT>=33)registerReceiver(screenEvents,filter,Context.RECEIVER_NOT_EXPORTED);
+            else registerReceiver(screenEvents,filter);
+            screenReceiverRegistered=true;
+        }catch(RuntimeException e){android.util.Log.w("AndroidMCP-local","Screen recovery receiver unavailable");}
+    }
+    private void unregisterScreenRecovery(){
+        main.removeCallbacks(screenRecoveryHint);
+        if(screenReceiverRegistered){screenReceiverRegistered=false;try{unregisterReceiver(screenEvents);}catch(IllegalArgumentException ignored){}}
+    }
     private void clearResume(){
         LocalStore.prefs().edit().remove(RESUME).remove("resume_id").remove("resume_input").remove("resume_shell").remove("resume_adb").commit();
     }
@@ -315,6 +386,7 @@ public final class TunnelService extends Service implements Bridge {
             active=false;localRecovery.disable();closeLocal();
             status=why;running=false;ready=false;adbVerified=false;localStarting=false;localStatus="остановлен";
         }
+        unregisterScreenRecovery();
         clearResume();
         Session s=session;if(s!=null)s.stop();
         closeLocal();closeFastUi();releaseWakeLock();
@@ -326,6 +398,7 @@ public final class TunnelService extends Service implements Bridge {
             active=false;localRecovery.disable();closeLocal();
             running=false;ready=false;adbVerified=false;localStarting=false;localStatus="остановлен";
         }
+        unregisterScreenRecovery();
         main.removeCallbacksAndMessages(null);
         Session s=session;if(s!=null)s.stop();
         closeLocal();closeFastUi();commands.shutdownNow();tunnel.shutdownNow();releaseWakeLock();
@@ -402,6 +475,7 @@ public final class TunnelService extends Service implements Bridge {
                 +"; input="+allowInput+"; shell="+allowShell+"; wake_lock="+(wakeLock!=null&&wakeLock.isHeld())
                 +"; battery_exempt="+pm.isIgnoringBatteryOptimizations(getPackageName())+"; foreground_session="+active
                 +"; local_shell="+localAlive()+"; local_starting="+localStarting+"; local_status="+localStatus
+                +"; interactive="+pm.isInteractive()+"; local_restarts="+localRestarts+"; last_recovery_ms="+lastRecoveryMs
                 +"; local_auto_recovery="+localRecovery.enabled()+"; local_retry_ms="+localRecovery.remaining(SystemClock.elapsedRealtime())
                 +"; transport="+(localAlive()?"binder":connected?"adb":"none"));
         }
