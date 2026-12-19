@@ -84,9 +84,18 @@ public final class FastUiMain {
         int x=j.optInt(key,fallback);if(x<min||x>max)throw new JSONException(key+" out of range");return x;
     }
     private AccessibilityNodeInfo root(String pkg,long deadline)throws Exception{
-        checkTime(deadline);
-        AccessibilityNodeInfo r=ui.getRootInActiveWindow();
-        if(r==null)throw new IOException("No active window");
+        // The connection callback can precede the first accessible window.
+        // Wait briefly for the root instead of treating that race as a crash.
+        long until=Math.min(deadline,SystemClock.uptimeMillis()+2000);
+        AccessibilityNodeInfo r;
+        do{
+            checkTime(deadline);
+            r=ui.getRootInActiveWindow();
+            if(r!=null)break;
+            long remaining=until-SystemClock.uptimeMillis();
+            if(remaining<=0)throw new IOException("No active window");
+            SystemClock.sleep(Math.min(50,remaining));
+        }while(true);
         String actual=str(r.getPackageName());
         if(!pkg.isEmpty()&&!pkg.equals(actual)){r.recycle();throw new IOException("Unexpected active package: "+actual);}
         return r;

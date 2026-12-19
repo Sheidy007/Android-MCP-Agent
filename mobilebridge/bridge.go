@@ -131,7 +131,7 @@ func (s *Session) Run(tunnelID,apiKey,organizationID string,bridge Bridge) error
 	if bridge==nil || s.ctx.Err()!=nil {return errors.New("session canceled or bridge unavailable")}
 	if !tunnelIDPattern.MatchString(tunnelID) { return errors.New("TUNNEL:invalid_id") }
 	if strings.TrimSpace(apiKey)=="" { return errors.New("TUNNEL:missing_key") }
-	server:=mcp.NewServer(&mcp.Implementation{Name:"android-mcp-agent",Version:"0.2.7"},nil)
+	server:=mcp.NewServer(&mcp.Implementation{Name:"android-mcp-agent",Version:"0.2.8"},nil)
 	var calls sync.Mutex
 	for _,spec:=range tools{
 		spec:=spec

@@ -340,7 +340,17 @@ public final class TunnelService extends Service implements Bridge {
                     JSONObject probe=new JSONObject().put("read_only",true).put("max_ms",3000)
                         .put("steps",new JSONArray().put(new JSONObject().put("op","snapshot").put("max_nodes",1)));
                     JSONObject result=c.request(probe);
-                    if(!result.optBoolean("ok"))throw new IOException("Fast UI probe rejected: "+result.optString("error","unknown"));
+                    if(!result.optBoolean("ok")){
+                        String why=result.optString("error","unknown");
+                        if(why.contains("No active window")||why.contains("Batch deadline")){
+                            // Temporary lack of an accessible window is not a worker failure.
+                            // No user action has executed; preserve the process for the next call.
+                            return new JSONObject().put("ok",false).put("engine","persistent_uiautomation")
+                                .put("completed",0).put("error","UI window not ready; retry when the screen is active")
+                                .put("results",new JSONArray());
+                        }
+                        throw new IOException("Fast UI probe rejected: "+why);
+                    }
                     workerReady=true;
                 }catch(Exception ex){
                     workerDisabled=true;closeFastUi();
