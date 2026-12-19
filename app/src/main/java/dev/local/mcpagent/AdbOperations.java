@@ -140,7 +140,7 @@ final class AdbOperations {
         File tmp=File.createTempFile("mcp-transfer-",".apk",context.getCacheDir());
         HttpsURLConnection c=(HttpsURLConnection)u.openConnection();
         c.setConnectTimeout(12000);c.setReadTimeout(20000);c.setInstanceFollowRedirects(true);
-        c.setRequestProperty("User-Agent","Android-MCP-Agent/0.2.3");
+        c.setRequestProperty("User-Agent","Android-MCP-Agent/0.2.5");
         boolean ok=false;
         try{
             int code=c.getResponseCode();if(code!=200)throw new IOException("Download HTTP "+code);

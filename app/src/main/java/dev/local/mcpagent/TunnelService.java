@@ -30,7 +30,11 @@ public final class TunnelService extends Service implements Bridge {
     private volatile Session session;
     private volatile FastUiClient fastUi;
     private final Handler main=new Handler(Looper.getMainLooper());
-    private final ExecutorService commands=Executors.newSingleThreadExecutor();
+    private final ScheduledExecutorService commands=Executors.newSingleThreadScheduledExecutor();
+    private PowerManager.WakeLock wakeLock;
+    private volatile long lastAdbAttempt=0;
+    private static final long ADB_RETRY_MS=15000;
+    private static final String RESUME="resume_session";
     private final ExecutorService tunnel=Executors.newSingleThreadExecutor();
     private static final String CHANNEL="adb_session";
     private static final int ID=42;
@@ -49,52 +53,128 @@ public final class TunnelService extends Service implements Bridge {
                 .setContentIntent(open).setOngoing(true).addAction(new Notification.Action.Builder(null,"STOP",stop).build()).build();
     }
     @Override public int onStartCommand(Intent i,int flags,int startId){
-        if(i==null||STOP.equals(i.getAction())){end("Остановлен");return START_NOT_STICKY;}
-        if(!START.equals(i.getAction())||active)return START_NOT_STICKY;
-        String id=i.getStringExtra("id"), key=i.getStringExtra("key");
+        if(i!=null&&STOP.equals(i.getAction())){end("Остановлен");return START_NOT_STICKY;}
+        if(active)return LocalStore.prefs().getBoolean(RESUME,false)?START_STICKY:START_NOT_STICKY;
+        String id,key;
+        boolean restore=i==null;
+        if(restore){
+            // Only Android's own sticky restart of a user-authorized session.
+            // No boot receiver and no restart after an explicit STOP / force-stop.
+            if(!LocalStore.prefs().getBoolean(RESUME,false)||!LocalStore.prefs().getBoolean("remember",false)){
+                stopSelf();return START_NOT_STICKY;
+            }
+            id=LocalStore.get("resume_id","");
+            if(!id.equals(LocalStore.get("tunnel_id",""))){end("Настройки изменились — запусти MCP вручную");return START_NOT_STICKY;}
+            try{key=LocalStore.getSecret("runtime_key");}catch(Exception e){end("Введи API Key заново");return START_NOT_STICKY;}
+            allowInput=LocalStore.prefs().getBoolean("resume_input",false);
+            allowShell=LocalStore.prefs().getBoolean("resume_shell",false);
+        }else{
+            if(!START.equals(i.getAction())){stopSelf();return START_NOT_STICKY;}
+            id=i.getStringExtra("id");key=i.getStringExtra("key");
+            allowInput=i.getBooleanExtra("input",false);
+            allowShell=i.getBooleanExtra("shell",false);
+        }
         if(id==null||!id.matches("tunnel_([a-z0-9]{4}_)?[a-z0-9]{32}")){
-            status="Ошибка: некорректный Tunnel ID";stopSelf();return START_NOT_STICKY;
+            end("Ошибка: некорректный Tunnel ID");return START_NOT_STICKY;
         }
-        if(key==null||key.isEmpty()){
-            status="Ошибка: отсутствует runtime API Key";stopSelf();return START_NOT_STICKY;
+        if(key==null||key.isEmpty()){end("Ошибка: отсутствует runtime API Key");return START_NOT_STICKY;}
+        if(!getSystemService(NotificationManager.class).areNotificationsEnabled()){
+            end("Включи уведомления для активной сессии");return START_NOT_STICKY;
         }
+        boolean sticky=false;
+        try{
+            sticky=LocalStore.prefs().getBoolean("remember",false)&&id.equals(LocalStore.get("tunnel_id",""))
+                &&key.equals(LocalStore.getSecret("runtime_key"));
+        }catch(Exception ignored){}
+        LocalStore.prefs().edit().putBoolean(RESUME,sticky).putString("resume_id",sticky?id:"")
+            .putBoolean("resume_input",sticky&&allowInput).putBoolean("resume_shell",sticky&&allowShell).commit();
         lastDiagnostic="";adbVerified=false;ready=false;
-        allowInput=i.getBooleanExtra("input",false);
-        allowShell=i.getBooleanExtra("shell",false);
-        active=true;running=true;status="Подключение";
+        active=true;running=true;status=restore?"Восстановление сессии":"Подключение";
         startForeground(ID,note(status));
-        tunnel.execute(()->{
-            try {
-                if(!active)return;
-                if(!LocalAdb.get().isConnected()){
-                    main.post(()->end("ADB не подключён. Нажми «Подключить по порту»."));return;
-                }
-                adbVerified=true;
-                Session s=Mobilebridge.newSession();session=s;
+        try{
+            wakeLock=getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"AndroidMCP:ActiveSession");
+            wakeLock.setReferenceCounted(false);wakeLock.acquire();
+        }catch(RuntimeException e){end("Не удалось удерживать активную сессию");return START_NOT_STICKY;}
+        commands.scheduleWithFixedDelay(()->{
+            if(!active)return;
+            try{ensureAdb(LocalAdb.get());}catch(Exception|LinkageError ignored){}
+        },0,15,TimeUnit.SECONDS);
+        final String tunnelId=id,runtimeKey=key;
+        tunnel.execute(()->runTunnel(tunnelId,runtimeKey));
+        return sticky?START_STICKY:START_NOT_STICKY;
+    }
+    private void runTunnel(String id,String key){
+        int backoff=2;
+        while(active&&!Thread.currentThread().isInterrupted()){
+            String problem="sdk_stopped";
+            long started=SystemClock.elapsedRealtime();
+            Session s=null;
+            try{
+                s=Mobilebridge.newSession();session=s;
                 if(!active){s.stop();return;}
                 s.run(id,key,"",this);
-                main.post(()->end(lastDiagnostic.isEmpty()?"Сессия завершена":lastDiagnostic));
             }catch(LinkageError e){
-                main.post(()->end("Ошибка загрузки Go SDK: "+e.getClass().getSimpleName()));
+                main.post(()->end("Ошибка загрузки Go SDK"));return;
             }catch(Exception e){
-                String msg=e.getMessage();
-                String safe=msg!=null&&msg.matches("TUNNEL:[a-z0-9_]+")?diagnosticText(msg.substring(7)):
-                        !adbVerified?"Ошибка ADB: "+e.getClass().getSimpleName():"Ошибка SDK: "+e.getClass().getSimpleName();
-                main.post(()->end(lastDiagnostic.isEmpty()?safe:lastDiagnostic));
+                String m=e.getMessage();
+                if(m!=null&&m.matches("TUNNEL:[a-z0-9_]+"))problem=m.substring(7);
+                else problem="sdk_start";
+            }finally{
+                if(s!=null)s.stop();
+                if(session==s)session=null;
             }
-        });
-        return START_NOT_STICKY;
+            if(!active)return;
+            if(Set.of("invalid_id","missing_key","http_400","http_401","http_403","http_404","sdk_config").contains(problem)){
+                final String why=diagnosticText(problem);
+                main.post(()->end(why));return;
+            }
+            if(SystemClock.elapsedRealtime()-started>60000)backoff=2;
+            final int delay=backoff;
+            final String why=diagnosticText(problem);
+            main.post(()->{if(active){ready=false;status=why+" — переподключение";refreshNote();}});
+            try{Thread.sleep(delay*1000L);}catch(InterruptedException e){Thread.currentThread().interrupt();return;}
+            backoff=Math.min(60,backoff*2);
+        }
+    }
+    // Runs on the same executor as all ADB commands; never replays a failed action.
+    // Only reconnect to the explicitly saved loopback port, with the existing ADB identity.
+    private boolean ensureAdb(LocalAdb adb)throws Exception{
+        if(!active)return false;
+        if(adb.isConnected()){adbVerified=true;return true;}
+        adbVerified=false;
+        closeFastUi();
+        long now=SystemClock.elapsedRealtime();
+        if(lastAdbAttempt!=0&&now-lastAdbAttempt<ADB_RETRY_MS)return false;
+        lastAdbAttempt=now;
+        int port=LocalStore.prefs().getInt("adb_port",0);
+        if(port<1||port>65535){main.post(this::refreshNote);return false;}
+        try{adbVerified=adb.connectSelf(port)&&adb.isConnected();}
+        finally{main.post(this::refreshNote);}
+        return active&&adbVerified;
+    }
+    private void refreshNote(){
+        if(!active)return;
+        String message=status+(adbVerified?"":"; ADB: проверь сохранённый порт");
+        getSystemService(NotificationManager.class).notify(ID,note(message));
+    }
+    private void clearResume(){
+        LocalStore.prefs().edit().remove(RESUME).remove("resume_id").remove("resume_input").remove("resume_shell").commit();
+    }
+    private void releaseWakeLock(){
+        PowerManager.WakeLock w=wakeLock;wakeLock=null;
+        if(w!=null&&w.isHeld())try{w.release();}catch(RuntimeException ignored){}
     }
     private void end(String why){
-        if(!active){stopSelf();return;}
-        status=why;active=false;running=false;ready=false;
+        clearResume();
+        status=why;active=false;running=false;ready=false;adbVerified=false;
         Session s=session;if(s!=null)s.stop();
+        closeFastUi();releaseWakeLock();
         stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();
     }
     @Override public void onDestroy(){
-        active=false;running=false;ready=false;main.removeCallbacksAndMessages(null);
+        active=false;running=false;ready=false;adbVerified=false;main.removeCallbacksAndMessages(null);
         Session s=session;if(s!=null)s.stop();
-        closeFastUi();commands.shutdownNow();tunnel.shutdownNow();
+        closeFastUi();commands.shutdownNow();tunnel.shutdownNow();releaseWakeLock();
         super.onDestroy();
     }
     @Override public void state(String value){
@@ -107,7 +187,7 @@ public final class TunnelService extends Service implements Bridge {
                 lastDiagnostic="";status="Туннель подключён";ready=true;
             }else if(lastDiagnostic.isEmpty()){status="Подключение к OpenAI";}
 
-            getSystemService(NotificationManager.class).notify(ID,note(status));
+            refreshNote();
         });
     }
     private static String diagnosticText(String code){
@@ -148,10 +228,16 @@ public final class TunnelService extends Service implements Bridge {
     }
     private String execute(String name,JSONObject a)throws Exception{
         if(!active)throw new IOException("Stopped");
+        if(name.equals("agent_info"))return ok(new AdbOperations(this,null).agentInfo().toString());
         LocalAdb adb=LocalAdb.get();
-        if(!adb.isConnected())return fail("ADB disconnected; reconnect locally");
-        if(name.equals("device_info"))return ok(Build.MANUFACTURER+" "+Build.MODEL+"; Android "+Build.VERSION.RELEASE+"; ADB connected; input="+allowInput+"; shell="+allowShell);
-        if(name.equals("agent_info"))return ok(new AdbOperations(this,adb).agentInfo().toString());
+        if(name.equals("device_info")){
+            boolean connected=adb.isConnected();
+            PowerManager pm=getSystemService(PowerManager.class);
+            return ok(Build.MANUFACTURER+" "+Build.MODEL+"; Android "+Build.VERSION.RELEASE+"; ADB "+(connected?"connected":"disconnected")
+                +"; input="+allowInput+"; shell="+allowShell+"; wake_lock="+(wakeLock!=null&&wakeLock.isHeld())
+                +"; battery_exempt="+pm.isIgnoringBatteryOptimizations(getPackageName())+"; foreground_session="+active);
+        }
+        if(!ensureAdb(adb))return fail("ADB disconnected; automatic retry on saved port. If port changed, reconnect locally.");
         if(name.startsWith("adb_")){
             if(!allowShell)return fail("Enable Full ADB access on the phone and reconnect");
             AdbOperations ops=new AdbOperations(this,adb);

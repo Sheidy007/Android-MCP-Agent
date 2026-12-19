@@ -51,7 +51,7 @@ public final class MainActivity extends Activity {
         top.addView(mark,new LinearLayout.LayoutParams(dp(48),dp(48)));
         LinearLayout titles=vertical();LinearLayout.LayoutParams titleParams=new LinearLayout.LayoutParams(0,-2,1);titleParams.leftMargin=dp(14);
         titles.addView(text("Android MCP",25,INK,true));titles.addView(text("LOCAL DEVICE AGENT",10,MUTED,true));
-        top.addView(titles,titleParams);TextView ver=text("0.2.4",11,MUTED,true);top.addView(ver);root.addView(top);
+        top.addView(titles,titleParams);TextView ver=text("0.2.5",11,MUTED,true);top.addView(ver);root.addView(top);
         space(root,22);
 
         LinearLayout hero=panel(root,24,HIGH,20);
@@ -113,6 +113,13 @@ public final class MainActivity extends Activity {
         space(config,10);addButton(config,"Сохранить настройки",SECONDARY,PRIMARY,()->saveSettings(true));
         saved=text("",12,MUTED,false);config.addView(saved);
 
+        space(root,22);section(root,"Работа в фоне");
+        LinearLayout powerCard=panel(root,22,SURFACE,16);
+        powerCard.addView(text("Активная MCP-сессия удерживает процессор, восстанавливает туннель и ADB по сохранённому порту. Повышает расход батареи. STOP прекращает работу. После принудительной остановки или перезагрузки запуск вручную.",13,MUTED,false));
+        space(powerCard,10);addButton(powerCard,"Настройки энергосбережения",SECONDARY,PRIMARY,()->{
+            try{startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));}
+            catch(Exception e){startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,android.net.Uri.parse("package:"+getPackageName())));}
+        });
         space(root,22);section(root,"Диагностика");
         LinearLayout diagCard=panel(root,22,SURFACE,16);
         diagnostic=text("Готово к подключению",13,INK,false);diagnostic.setTextIsSelectable(true);diagCard.addView(diagnostic);
@@ -134,8 +141,9 @@ public final class MainActivity extends Activity {
         space(advanced,10);addButton(advanced,"Сопрячь",SECONDARY,PRIMARY,this::manualPair);
         space(advanced,8);addButton(advanced,"Настройки разработчика",HIGH,INK,this::openDeveloper);
         space(root,20);TextView footer=text("ADB  /  SECURE MCP TUNNEL",10,OFF,true);footer.setGravity(Gravity.CENTER);root.addView(footer);
-        main.post(refresh);
     }
+    @Override protected void onStart(){super.onStart();main.removeCallbacks(refresh);main.post(refresh);}
+    @Override protected void onStop(){main.removeCallbacks(refresh);super.onStop();}
     private void update(){
         if(!busy){try{adbConnected=LocalAdb.get().isConnected();}catch(Exception|LinkageError e){adbConnected=false;}}
         boolean online=TunnelService.ready&&adbConnected;
@@ -156,7 +164,7 @@ public final class MainActivity extends Activity {
         return true;
     }
     private void primaryAction(){
-        if(TunnelService.running){stopService(new Intent(this,TunnelService.class));TunnelService.status="Остановлен";localMessage="";update();return;}
+        if(TunnelService.running){startService(new Intent(this,TunnelService.class).setAction(TunnelService.STOP));localMessage="";update();return;}
         if(!saveSettings(false)||!notifications())return;
         if(adbConnected)startTunnel();else connectAdb(true);
     }
