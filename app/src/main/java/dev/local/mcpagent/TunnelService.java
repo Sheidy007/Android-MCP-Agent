@@ -29,6 +29,10 @@ public final class TunnelService extends Service implements Bridge {
     private volatile boolean active=false, allowInput=false, allowShell=false;
     private volatile Session session;
     private volatile FastUiClient fastUi;
+    // app_process exited 137 and disconnected ADB on the tested Xiaomi.
+    // Do not repeatedly launch a failing worker or change OEM protections.
+    private volatile boolean workerDisabled=Build.MANUFACTURER.equalsIgnoreCase("Xiaomi")&&Build.MODEL.equals("23078PND5G");
+    private boolean workerReady=false;
     private final Handler main=new Handler(Looper.getMainLooper());
     private final ScheduledExecutorService commands=Executors.newSingleThreadScheduledExecutor();
     private PowerManager.WakeLock wakeLock;
@@ -260,7 +264,9 @@ public final class TunnelService extends Service implements Bridge {
             JSONObject req=new JSONObject().put("read_only",true).put("steps",new JSONArray().put(step));
             JSONObject response=fastRequest(adb,req);
             if(!response.optBoolean("ok"))return fail(response.optString("error","Snapshot failed"));
-            return ok(response.getJSONArray("results").getJSONObject(0).getJSONObject("data").toString());
+            JSONObject data=response.getJSONArray("results").getJSONObject(0).getJSONObject("data");
+            if(!data.has("engine"))data.put("engine",response.optString("engine","persistent_uiautomation"));
+            return ok(data.toString());
         }
         DisplayMetrics m=new DisplayMetrics();getSystemService(WindowManager.class).getDefaultDisplay().getRealMetrics(m);
         if(m.widthPixels<=0||m.heightPixels<=0)throw new IOException("No display");
@@ -318,47 +324,51 @@ public final class TunnelService extends Service implements Bridge {
         }finally{if(reduced!=b)reduced.recycle();b.recycle();}
     }
     private void closeFastUi(){
-        FastUiClient c=fastUi;fastUi=null;if(c!=null)c.close();
+        FastUiClient c=fastUi;fastUi=null;workerReady=false;if(c!=null)c.close();
+    }
+    private boolean uiAllowed(){
+        return active&&!getSystemService(KeyguardManager.class).isKeyguardLocked()
+            &&getSystemService(PowerManager.class).isInteractive();
     }
     private JSONObject fastRequest(LocalAdb adb,JSONObject req)throws Exception{
-        if(!active)throw new IOException("Session stopped");
-        FastUiClient c=fastUi;
-        if(c==null){c=new FastUiClient(this,adb);fastUi=c;}
-        try{return c.request(req);}catch(Exception e){closeFastUi();throw e;}
+        if(!uiAllowed())throw new IOException("Unlock and wake phone manually");
+        if(!workerDisabled){
+            FastUiClient c=fastUi;
+            if(c==null){c=new FastUiClient(this,adb);fastUi=c;workerReady=false;}
+            if(!workerReady){
+                try{
+                    JSONObject probe=new JSONObject().put("read_only",true).put("max_ms",3000)
+                        .put("steps",new JSONArray().put(new JSONObject().put("op","snapshot").put("max_nodes",1)));
+                    if(!c.request(probe).optBoolean("ok"))throw new IOException("Fast UI probe rejected");
+                    workerReady=true;
+                }catch(Exception ex){
+                    workerDisabled=true;closeFastUi();
+                    if(!adb.isConnected())throw new IOException("UI worker stopped and ADB disconnected; no actions executed");
+                }
+            }
+            if(!workerDisabled){
+                try{return c.request(req);}
+                catch(Exception ex){
+                    workerDisabled=true;closeFastUi();
+                    // A request could have already changed UI. Never replay it.
+                    throw new IOException("Fast UI stopped; result uncertain. Inspect UI before a new action.");
+                }
+            }
+        }
+        return new DumpUiBatch(new AdbOperations(this,adb),this::uiAllowed).run(req);
     }
     private String shellReply(LocalAdb adb,String command)throws Exception{
         AdbOperations.Result r=new AdbOperations(this,adb).shell(command);
         return r.exit==0?ok(r.stdout.trim()):fail("ADB exit "+r.exit+": "+r.stderr.substring(0,Math.min(350,r.stderr.length())));
     }
     private String uiTree(LocalAdb adb)throws Exception{
-        try{
-            JSONObject req=new JSONObject().put("read_only",true).put("max_ms",8000)
-                .put("steps",new JSONArray().put(new JSONObject().put("op","snapshot").put("max_nodes",350)));
-            JSONObject result=fastRequest(adb,req);
-            if(result.optBoolean("ok"))return ok(result.getJSONArray("results").getJSONObject(0).getJSONObject("data").toString());
-        }catch(Exception e){closeFastUi();}
-        // Compatibility fallback: shell-v2 and compressed dump, no broken legacy exec stream.
-        String path="/data/local/tmp/mcp_ui_"+Long.toHexString(System.nanoTime())+".xml";
-        AdbOperations.Result raw=new AdbOperations(this,adb).shell("uiautomator dump --compressed "+path+" >/dev/null && cat "+path+"; rc=$?; rm -f "+path+"; exit $rc");
-        if(raw.exit!=0||raw.truncated)return fail("UI dump unavailable or too large");
-        XmlPullParser p=Xml.newPullParser();p.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL,false);
-        p.setInput(new StringReader(raw.stdout));
-        JSONArray result=new JSONArray();String pkg="";
-        for(int event=p.getEventType();event!=XmlPullParser.END_DOCUMENT&&result.length()<350;event=p.next()){
-            if(event!=XmlPullParser.START_TAG||!"node".equals(p.getName())||"true".equals(p.getAttributeValue(null,"password")))continue;
-            String cls=p.getAttributeValue(null,"class"),id=p.getAttributeValue(null,"resource-id"),t=p.getAttributeValue(null,"text"),desc=p.getAttributeValue(null,"content-desc");
-            if(pkg.isEmpty()&&p.getAttributeValue(null,"package")!=null)pkg=p.getAttributeValue(null,"package");
-            boolean edit=cls!=null&&cls.contains("EditText");
-            boolean click="true".equals(p.getAttributeValue(null,"clickable")),scroll="true".equals(p.getAttributeValue(null,"scrollable"));
-            if(!edit&&!click&&!scroll&&(id==null||id.isEmpty())&&(t==null||t.isEmpty())&&(desc==null||desc.isEmpty()))continue;
-            JSONObject n=new JSONObject();
-            for(String field:new String[]{"class","resource-id","bounds","text","content-desc"}){
-                if(edit&&(field.equals("text")||field.equals("content-desc")))continue;
-                String v=p.getAttributeValue(null,field);if(v!=null&&!v.isEmpty())n.put(field,v.substring(0,Math.min(1000,v.length())));
-            }
-            if(edit)n.put("editable",true);if(click)n.put("clickable",true);if(scroll)n.put("scrollable",true);result.put(n);
-        }
-        return ok(new JSONObject().put("engine","compressed_dump").put("package",pkg).put("nodes",result).put("truncated",result.length()>=350).toString());
+        JSONObject req=new JSONObject().put("read_only",true).put("max_ms",15000)
+            .put("steps",new JSONArray().put(new JSONObject().put("op","snapshot").put("max_nodes",350)));
+        JSONObject result=fastRequest(adb,req);
+        if(!result.optBoolean("ok"))return fail(result.optString("error","UI snapshot failed"));
+        JSONObject data=result.getJSONArray("results").getJSONObject(0).getJSONObject("data");
+        if(!data.has("engine"))data.put("engine",result.optString("engine","persistent_uiautomation"));
+        return ok(data.toString());
     }
     private static String ok(String text){return reply(true,text.isEmpty()?"ADB command sent":text);}
     private static String fail(String text){return reply(false,text);}
