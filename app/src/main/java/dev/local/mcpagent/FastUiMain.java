@@ -11,6 +11,7 @@ import android.os.SystemClock;
 import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityEvent;
 import org.json.*;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
@@ -25,7 +26,48 @@ public final class FastUiMain {
     private static final String PREFIX="MCPUI:";
     private static final int WALK_LIMIT=2400, OUTPUT_LIMIT=480000;
     private final UiAutomation ui;
-    private FastUiMain(UiAutomation ui){this.ui=ui;}
+    // Only a counter is kept by the asynchronous event callback. Screen text
+    // is collected on demand, not recorded or pushed in the background.
+    private final Object changeLock=new Object();
+    private long eventSeq=0;
+    private JSONObject observation;
+    private String observationKey="",observationId="";
+    private long observedSeq=-1;
+    private FastUiMain(UiAutomation ui){
+        this.ui=ui;
+        ui.setOnAccessibilityEventListener(event->{
+            int type=event.getEventType();
+            if(type==AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED||
+                type==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED||
+                type==AccessibilityEvent.TYPE_WINDOWS_CHANGED||
+                type==AccessibilityEvent.TYPE_VIEW_SCROLLED||
+                type==AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED||
+                type==AccessibilityEvent.TYPE_VIEW_FOCUSED||
+                type==AccessibilityEvent.TYPE_VIEW_SELECTED||
+                type==AccessibilityEvent.TYPE_VIEW_CLICKED){
+                synchronized(changeLock){eventSeq++;changeLock.notifyAll();}
+            }
+        });
+    }
+    private long revision(){synchronized(changeLock){return eventSeq;}}
+    private boolean awaitChange(long after,long until)throws InterruptedIOException{
+        synchronized(changeLock){
+            while(eventSeq==after){
+                long remaining=until-SystemClock.uptimeMillis();
+                if(remaining<=0)return false;
+                try{changeLock.wait(remaining);}
+                catch(InterruptedException e){Thread.currentThread().interrupt();throw new InterruptedIOException("UI wait interrupted");}
+            }
+            return true;
+        }
+    }
+    private void settle(JSONObject step,long before,long deadline,int fallback)throws Exception{
+        if(step.has("settle_ms")){
+            SystemClock.sleep(Math.min(bounded(step,"settle_ms",fallback,0,2000),Math.max(0,deadline-SystemClock.uptimeMillis())));
+        }else{
+            awaitChange(before,Math.min(deadline,SystemClock.uptimeMillis()+fallback));
+        }
+    }
     public static void main(String[] args){
         // app_process does not initialize the application main Looper.
         // Android 15 AccessibilityInteractionClient constructs a Handler
@@ -184,12 +226,12 @@ public final class FastUiMain {
     private AccessibilityNodeInfo waitFind(String pkg,JSONObject selector,int timeout,long deadline)throws Exception{
         long stop=Math.min(deadline,SystemClock.uptimeMillis()+timeout);
         do{
-            checkTime(deadline);AccessibilityNodeInfo n;
+            checkTime(deadline);long before=revision();AccessibilityNodeInfo n;
             try{n=findOnce(pkg,selector,deadline);}
             catch(IOException e){if(timeout==0)throw e;n=null;}
             if(n!=null)return n;
             if(SystemClock.uptimeMillis()>=stop)break;
-            SystemClock.sleep(100);
+            awaitChange(before,Math.min(stop,SystemClock.uptimeMillis()+100));
         }while(true);
         throw new IOException("UI selector not found before timeout");
     }
@@ -235,10 +277,54 @@ public final class FastUiMain {
             if(chars+snap.toString().length()>OUTPUT_LIMIT/2){reason="output_limit";break;}
             out.put(snap);chars+=snap.toString().length();last=sig;
             if(i+1>=pages)break;
+            long before=revision();
             if(!scroll(pkg,step.optJSONObject("selector"),dir,deadline)){reason="end_or_scroll_rejected";break;}
-            SystemClock.sleep(settle);
+            settle(step,before,deadline,settle);
         }
         return new JSONObject().put("pages",out).put("stop_reason",reason).put("page_count",out.length());
+    }
+    /**
+     * Request-driven delta stream. Only the last bounded, redacted observation
+     * is kept in process memory. IDs are scoped to this worker and view options.
+     * Never use a previous tree to perform a UI action.
+     */
+    private JSONObject observe(String pkg,JSONObject opts,long deadline)throws Exception{
+        String since=opts.optString("since","");
+        int wait=bounded(opts,"wait_ms",0,0,3000);
+        String key=pkg+"|"+bounded(opts,"max_nodes",350,1,700)+"|"+
+            bounded(opts,"text_limit",1000,40,3000)+"|"+opts.optBoolean("include_layout",false);
+        boolean base=observation!=null&&!since.isEmpty()&&since.equals(observationId)&&key.equals(observationKey);
+        if(base&&wait>0&&revision()==observedSeq){
+            awaitChange(observedSeq,Math.min(deadline,SystemClock.uptimeMillis()+wait));
+        }
+        // Always reread the current window; the event counter is only a wait
+        // hint, never an authority for a cached window or input decision.
+        long before=revision();
+        JSONObject fresh=snapshot(pkg,opts,deadline);
+        JSONArray current=fresh.getJSONArray("nodes");
+        String id=UUID.randomUUID().toString();
+        JSONObject full=new JSONObject(fresh.toString()).put("mode","full")
+            .put("observation_id",id).put("event_seq",before).put("node_count",current.length());
+        JSONObject answer=full;
+        if(base&&observation.optString("package").equals(fresh.optString("package"))&&
+            observation.optString("window_bounds").equals(fresh.optString("window_bounds"))&&
+            !observation.optBoolean("truncated")&&!fresh.optBoolean("truncated")){
+            JSONArray prior=observation.getJSONArray("nodes"),upsert=new JSONArray(),removed=new JSONArray();
+            for(int i=0;i<current.length();i++){
+                JSONObject n=current.getJSONObject(i);
+                if(i>=prior.length()||!prior.getJSONObject(i).toString().equals(n.toString()))upsert.put(n);
+            }
+            for(int i=current.length();i<prior.length();i++)removed.put(i);
+            JSONObject delta=new JSONObject().put("mode","delta").put("base_id",observationId)
+                .put("observation_id",id).put("event_seq",before)
+                .put("package",fresh.getString("package")).put("window_bounds",fresh.getString("window_bounds"))
+                .put("node_count",current.length()).put("upsert",upsert).put("removed",removed)
+                .put("unchanged",upsert.length()==0&&removed.length()==0)
+                .put("truncated",false).put("elapsed_ms",fresh.optLong("elapsed_ms"));
+            if(delta.toString().length()<full.toString().length())answer=delta;
+        }
+        observation=fresh;observationId=id;observationKey=key;observedSeq=before;
+        return answer;
     }
     private JSONObject run(JSONObject req)throws Exception{
         long start=SystemClock.uptimeMillis(),deadline=start+bounded(req,"max_ms",45000,1000,80000);
@@ -249,12 +335,13 @@ public final class FastUiMain {
         JSONArray results=new JSONArray();String error=null;int completed=0,output=0;
         for(int i=0;i<steps.length();i++){
             try{
-                checkTime(deadline);
+                checkTime(deadline);long before=revision();
                 JSONObject s=steps.getJSONObject(i);String op=s.getString("op"),guard=s.optString("package",pkg);
                 JSONObject result=new JSONObject().put("step",i).put("op",op);
-                if(readOnly&&!Set.of("snapshot","find","wait").contains(op))throw new IOException("Input not authorized");
+                if(readOnly&&!Set.of("snapshot","observe","find","wait").contains(op))throw new IOException("Input not authorized");
                 switch(op){
                     case "snapshot":result.put("data",snapshot(guard,s,deadline));break;
+                    case "observe":result.put("data",observe(guard,s,deadline));break;
                     case "find":case "wait":{
                         JSONObject sel=s.getJSONObject("selector");
                         AccessibilityNodeInfo n=waitFind(guard,sel,bounded(s,"timeout_ms",op.equals("wait")?3000:0,0,12000),deadline);
@@ -306,8 +393,8 @@ public final class FastUiMain {
                 output+=result.toString().length();
                 if(output>OUTPUT_LIMIT){error="Response limit reached after completed step "+i;break;}
                 results.put(result);
-                if(!op.equals("sleep")&&!op.equals("snapshot")&&!op.equals("find")&&!op.equals("wait")&&!op.equals("collect"))
-                    SystemClock.sleep(bounded(s,"settle_ms",100,0,2000));
+                if(!Set.of("sleep","snapshot","observe","find","wait","collect").contains(op))
+                    settle(s,before,deadline,120);
             }catch(Exception e){error=safeError(e);break;}
         }
         JSONObject response=new JSONObject().put("ok",error==null).put("engine","persistent_uiautomation")

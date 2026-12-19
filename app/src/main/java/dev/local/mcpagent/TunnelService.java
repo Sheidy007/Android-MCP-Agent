@@ -24,6 +24,28 @@ public final class TunnelService extends Service implements Bridge {
     static volatile String status="Остановлен";
     static volatile boolean running=false;
     static volatile boolean ready=false;
+    private static volatile TunnelService instance;
+    static boolean reconnectLocally(int port,java.util.function.BiConsumer<Boolean,String> callback){
+        TunnelService s=instance;
+        if(s==null||!s.active)return false;
+        try{
+            s.commands.execute(()->{
+                boolean ok=false;String message;
+                try{
+                    if(!s.active)throw new IOException("Session stopped");
+                    s.closeFastUi();s.workerDisabled=false;s.adbVerified=false;
+                    LocalStore.prefs().edit().putInt("adb_port",port).apply();
+                    s.lastAdbAttempt=SystemClock.elapsedRealtime();
+                    ok=LocalAdb.get().connectSelf(port);
+                    s.adbVerified=ok&&LocalAdb.get().isConnected();ok=s.adbVerified;
+                    message=ok?"ADB восстановлен; MCP не остановлен":"ADB не подключён. Проверь порт и сопряжение.";
+                }catch(Exception|LinkageError ex){message="ADB: "+ex.getClass().getSimpleName();}
+                final boolean connected=ok;final String result=message;
+                s.main.post(()->{s.refreshNote();callback.accept(connected,result);});
+            });
+            return true;
+        }catch(RejectedExecutionException ex){return false;}
+    }
     private volatile String lastDiagnostic="";
     private volatile boolean adbVerified=false;
     private volatile boolean active=false, allowInput=false, allowShell=false;
@@ -44,7 +66,7 @@ public final class TunnelService extends Service implements Bridge {
     private static final int ID=42;
     @Override public IBinder onBind(Intent i){return null;}
     @Override public void onCreate(){
-        super.onCreate();
+        super.onCreate();instance=this;
         NotificationChannel c=new NotificationChannel(CHANNEL,"ADB / MCP session",NotificationManager.IMPORTANCE_LOW);
         getSystemService(NotificationManager.class).createNotificationChannel(c);
     }
@@ -176,6 +198,7 @@ public final class TunnelService extends Service implements Bridge {
         stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();
     }
     @Override public void onDestroy(){
+        if(instance==this)instance=null;
         active=false;running=false;ready=false;adbVerified=false;main.removeCallbacksAndMessages(null);
         Session s=session;if(s!=null)s.stop();
         closeFastUi();commands.shutdownNow();tunnel.shutdownNow();releaseWakeLock();
@@ -219,7 +242,7 @@ public final class TunnelService extends Service implements Bridge {
         try {f=commands.submit(()->execute(name,new JSONObject(args)));}
         catch(RejectedExecutionException e){return fail("Session stopped");}
         int timeout=25;
-        if(name.equals("adb_install")||name.equals("adb_push")||name.equals("ui_batch")||name.equals("ui_snapshot"))timeout=90;
+        if(name.equals("adb_install")||name.equals("adb_push")||name.equals("ui_batch")||name.equals("ui_snapshot")||name.equals("ui_observe"))timeout=90;
         else if(name.equals("adb_shell")){try{timeout=Math.max(1,Math.min(90,new JSONObject(args).optInt("timeout_seconds",30)));}catch(Exception ignored){}}
         try{return f.get(timeout,TimeUnit.SECONDS);}
         catch(TimeoutException e){f.cancel(true);if(name.startsWith("ui_")||name.equals("get_ui_tree"))closeFastUi();return fail("ADB operation timed out. Check result before retrying.");}
@@ -254,13 +277,13 @@ public final class TunnelService extends Service implements Bridge {
             }
         }
         if(getSystemService(KeyguardManager.class).isKeyguardLocked()||!getSystemService(PowerManager.class).isInteractive())return fail("Unlock and wake phone manually");
-        if(!allowInput&&!Set.of("get_screen","get_ui_tree","list_apps","ui_snapshot","ui_batch").contains(name))return fail("Input not authorized for this session");
+        if(!allowInput&&!Set.of("get_screen","get_ui_tree","list_apps","ui_snapshot","ui_observe","ui_batch").contains(name))return fail("Input not authorized for this session");
         if(name.equals("ui_batch")){
             JSONObject req=new JSONObject(a.toString()).put("read_only",!allowInput);
             return ok(fastRequest(adb,req).toString());
         }
-        if(name.equals("ui_snapshot")){
-            JSONObject step=new JSONObject(a.toString()).put("op","snapshot");
+        if(name.equals("ui_snapshot")||name.equals("ui_observe")){
+            JSONObject step=new JSONObject(a.toString()).put("op",name.equals("ui_observe")?"observe":"snapshot");
             JSONObject req=new JSONObject().put("read_only",true).put("steps",new JSONArray().put(step));
             JSONObject response=fastRequest(adb,req);
             if(!response.optBoolean("ok"))return fail(response.optString("error","Snapshot failed"));
@@ -365,6 +388,12 @@ public final class TunnelService extends Service implements Bridge {
                     throw new IOException("Fast UI stopped; result uncertain. Inspect UI before a new action.");
                 }
             }
+        }
+        JSONArray steps=req.optJSONArray("steps");
+        if(steps!=null)for(int i=0;i<steps.length();i++){
+            if("observe".equals(steps.getJSONObject(i).optString("op")))
+                return new JSONObject().put("ok",false).put("engine","compressed_batch").put("completed",0)
+                    .put("error","Delta observation requires the persistent UI worker; use ui_snapshot").put("results",new JSONArray());
         }
         return new DumpUiBatch(new AdbOperations(this,adb),this::uiAllowed).run(req);
     }

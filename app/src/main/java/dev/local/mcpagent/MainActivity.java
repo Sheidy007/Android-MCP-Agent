@@ -51,7 +51,7 @@ public final class MainActivity extends Activity {
         top.addView(mark,new LinearLayout.LayoutParams(dp(48),dp(48)));
         LinearLayout titles=vertical();LinearLayout.LayoutParams titleParams=new LinearLayout.LayoutParams(0,-2,1);titleParams.leftMargin=dp(14);
         titles.addView(text("Android MCP",25,INK,true));titles.addView(text("LOCAL DEVICE AGENT",10,MUTED,true));
-        top.addView(titles,titleParams);TextView ver=text("0.2.8",11,MUTED,true);top.addView(ver);root.addView(top);
+        top.addView(titles,titleParams);TextView ver=text("0.2.9",11,MUTED,true);top.addView(ver);root.addView(top);
         space(root,22);
 
         LinearLayout hero=panel(root,24,HIGH,20);
@@ -74,20 +74,12 @@ public final class MainActivity extends Activity {
         port.setTypeface(Typeface.MONOSPACE);port.setTextSize(18);
         int last=LocalStore.prefs().getInt("adb_port",0);
         if(last>0)port.setText(Integer.toString(last));
-        port.addTextChangedListener(new TextWatcher(){
-            public void beforeTextChanged(CharSequence s,int start,int count,int after){}
-            public void onTextChanged(CharSequence s,int start,int before,int count){}
-            public void afterTextChanged(Editable e){
-                String v=e.toString().trim();
-                if(v.isEmpty()){LocalStore.prefs().edit().remove("adb_port").apply();return;}
-                try{int p=Integer.parseInt(v);if(p>=1&&p<=65535)LocalStore.prefs().edit().putInt("adb_port",p).apply();}
-                catch(NumberFormatException ignored){}
-            }
-        });
+        // Save only a completed port on an explicit connect action.
+        // Background reconnect must not read incomplete digits while editing.
         space(adbCard,10);
         adbButton=action("Подключить по порту",SECONDARY,PRIMARY,()->connectAdb(false));
         adbCard.addView(adbButton,new LinearLayout.LayoutParams(-1,dp(50)));
-        space(adbCard,9);adbCard.addView(text("Порт из раздела «Беспроводная отладка». Сохраняется автоматически.",12,MUTED,false));
+        space(adbCard,9);adbCard.addView(text("Порт из раздела «Беспроводная отладка». Сохраняется при подключении. Переподключение доступно при работающем MCP.",12,MUTED,false));
 
         space(root,22);section(root,"OpenAI");
         LinearLayout config=panel(root,22,SURFACE,16);
@@ -153,7 +145,8 @@ public final class MainActivity extends Activity {
         tunnelState.setText(TunnelService.ready?"●  Онлайн":TunnelService.running?"●  Подключение":"○  Остановлен");
         tunnelState.setTextColor(TunnelService.ready?GREEN:MUTED);
         primary.setText(TunnelService.running?"Остановить MCP":busy?"Подключение…":"Подключить MCP");
-        primary.setEnabled(!busy);adbButton.setEnabled(!busy&&!TunnelService.running);
+        primary.setEnabled(!busy);adbButton.setEnabled(!busy);
+        adbButton.setText(TunnelService.running?"Переподключить ADB":"Подключить по порту");
         diagnostic.setText("ADB: "+(adbConnected?"подключён":"не подключён")+"\nMCP: "+TunnelService.status+(localMessage.isEmpty()?"":"\n"+localMessage));
     }
     private boolean notifications(){
@@ -187,9 +180,16 @@ public final class MainActivity extends Activity {
         try{startForegroundService(i);localMessage="Запущено до ручной остановки";}catch(Exception e){localMessage="Ошибка запуска: "+e.getClass().getSimpleName();}update();
     }
     private void connectAdb(boolean thenStart){
-        if(busy||TunnelService.running)return;
+        if(busy)return;
         final int p;try{p=parsePort(port);}catch(Exception e){toast("Введи порт ADB от 1 до 65535");return;}
-        LocalStore.prefs().edit().putInt("adb_port",p).apply();busy=true;localMessage="Подключение к 127.0.0.1:"+p;update();
+        busy=true;localMessage="Подключение к 127.0.0.1:"+p;update();
+        if(TunnelService.running){
+            if(!TunnelService.reconnectLocally(p,(ok,msg)->{
+                if(isDestroyed())return;busy=false;adbConnected=ok;localMessage=msg;update();
+            })){busy=false;localMessage="Сервис MCP остановлен. Повтори подключение.";update();}
+            return;
+        }
+        LocalStore.prefs().edit().putInt("adb_port",p).apply();
         io.execute(()->{
             boolean ok=false;String msg;
             try{ok=LocalAdb.get().connectSelf(p);msg=ok?"ADB подключён":"ADB не подключён. Проверь порт и сопряжение.";}

@@ -53,7 +53,9 @@ final class LocalAdb extends AbsAdbConnectionManager {
     @Override protected String getDeviceName() { return "Android ADB MCP"; }
     boolean pairSelf(int port, String code) throws Exception { return pair("127.0.0.1", port, code); }
     boolean connectSelf(int port) throws Exception {
-        if (isConnected()) disconnect();
+        // Dispose of a stale connection even if isConnected() is already false.
+        // Calls during MCP run on the service's serial command executor.
+        try{disconnect();}catch(IOException ignored){}
         boolean ok=connect("127.0.0.1", port);
         if(ok)LocalStore.prefs().edit().putInt("adb_port",port).apply();
         return ok;
