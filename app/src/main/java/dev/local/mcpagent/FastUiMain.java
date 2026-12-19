@@ -1,0 +1,292 @@
+package dev.local.mcpagent;
+
+import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.AccessibilityServiceInfo;
+import android.app.UiAutomation;
+import android.graphics.Rect;
+import android.os.Bundle;
+import android.os.HandlerThread;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.view.InputDevice;
+import android.view.MotionEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+import org.json.*;
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+
+/**
+ * ADB-shell UI worker. Runs under app_process over the existing ADB stream,
+ * not as an AccessibilityService, web server, or background application.
+ * All output is returned on the same stream; no UI data is persisted.
+ */
+public final class FastUiMain {
+    private static final String PREFIX="MCPUI:";
+    private static final int WALK_LIMIT=2400, OUTPUT_LIMIT=480000;
+    private final UiAutomation ui;
+    private FastUiMain(UiAutomation ui){this.ui=ui;}
+    public static void main(String[] args){
+        HandlerThread thread=new HandlerThread("MCP-UI");thread.start();
+        UiAutomation ui=null;
+        try {
+            Class<?> connectionType=Class.forName("android.app.IUiAutomationConnection");
+            Object connection=Class.forName("android.app.UiAutomationConnection").getDeclaredConstructor().newInstance();
+            ui=(UiAutomation)UiAutomation.class.getConstructor(Looper.class,connectionType).newInstance(thread.getLooper(),connection);
+            UiAutomation.class.getMethod("connect",int.class).invoke(ui,UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
+            AccessibilityServiceInfo info=ui.getServiceInfo();
+            if(info!=null){info.flags|=AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;ui.setServiceInfo(info);}
+            FastUiMain engine=new FastUiMain(ui);
+            emit(new JSONObject().put("ok",true).put("engine","persistent_uiautomation").put("protocol",1));
+            BufferedReader in=new BufferedReader(new InputStreamReader(System.in,StandardCharsets.UTF_8));
+            for(String line;(line=in.readLine())!=null;){
+                if(line.length()>100000){emit(error("Request too large"));continue;}
+                JSONObject response;
+                try{response=engine.run(new JSONObject(line));}
+                catch(Exception e){response=error(safeError(e));}
+                emit(response);
+            }
+        }catch(Throwable e){
+            try{emit(error("UiAutomation startup: "+safeError(e)));}catch(Exception ignored){}
+        }finally{
+            if(ui!=null)try{UiAutomation.class.getMethod("disconnect").invoke(ui);}catch(Exception ignored){}
+            thread.quitSafely();
+        }
+        System.exit(0);
+    }
+    private static void emit(JSONObject o){System.out.println(PREFIX+o.toString());System.out.flush();}
+    private static JSONObject error(String message){try{return new JSONObject().put("ok",false).put("error",message);}catch(Exception e){return new JSONObject();}}
+    private static String safeError(Throwable e){
+        Throwable t=e instanceof java.lang.reflect.InvocationTargetException&&e.getCause()!=null?e.getCause():e;
+        String m=t.getMessage();return t.getClass().getSimpleName()+(m==null?"":": "+m.substring(0,Math.min(180,m.length())));
+    }
+    private static void checkTime(long deadline)throws IOException{if(SystemClock.uptimeMillis()>=deadline)throw new IOException("Batch deadline reached");}
+    private static String str(CharSequence c){return c==null?"":c.toString();}
+    private static String limit(String s,int n){return s.length()<=n?s:s.substring(0,n);}
+    private static int bounded(JSONObject j,String key,int fallback,int min,int max)throws JSONException{
+        int x=j.optInt(key,fallback);if(x<min||x>max)throw new JSONException(key+" out of range");return x;
+    }
+    private AccessibilityNodeInfo root(String pkg,long deadline)throws Exception{
+        checkTime(deadline);
+        AccessibilityNodeInfo r=ui.getRootInActiveWindow();
+        if(r==null)throw new IOException("No active window");
+        String actual=str(r.getPackageName());
+        if(!pkg.isEmpty()&&!pkg.equals(actual)){r.recycle();throw new IOException("Unexpected active package: "+actual);}
+        return r;
+    }
+    private static boolean matches(AccessibilityNodeInfo n,JSONObject sel){
+        if(n.isPassword()||!n.isVisibleToUser())return false;
+        String id=str(n.getViewIdResourceName()),text=n.isEditable()?"":str(n.getText()),desc=n.isEditable()?"":str(n.getContentDescription()),cls=str(n.getClassName());
+        if(sel.has("text")&&!text.equals(sel.optString("text")))return false;
+        if(sel.has("contains")&&!text.toLowerCase(Locale.ROOT).contains(sel.optString("contains").toLowerCase(Locale.ROOT)))return false;
+        if(sel.has("description")&&!desc.equals(sel.optString("description")))return false;
+        if(sel.has("id")){String target=sel.optString("id");if(!id.equals(target)&&!id.endsWith(":id/"+target))return false;}
+        if(sel.has("class")&&!cls.equals(sel.optString("class"))&&!cls.endsWith("."+sel.optString("class")))return false;
+        if(sel.has("clickable")&&n.isClickable()!=sel.optBoolean("clickable"))return false;
+        if(sel.has("scrollable")&&n.isScrollable()!=sel.optBoolean("scrollable"))return false;
+        if(sel.has("editable")&&n.isEditable()!=sel.optBoolean("editable"))return false;
+        return sel.has("text")||sel.has("contains")||sel.has("description")||sel.has("id")||sel.has("class")||sel.has("clickable")||sel.has("scrollable")||sel.has("editable");
+    }
+    private static JSONObject node(AccessibilityNodeInfo n,int index,int parent,int textLimit)throws Exception{
+        Rect b=new Rect();n.getBoundsInScreen(b);
+        JSONObject o=new JSONObject().put("i",index).put("parent",parent).put("bounds","["+b.left+","+b.top+"]["+b.right+","+b.bottom+"]");
+        String id=str(n.getViewIdResourceName()),cls=str(n.getClassName());
+        if(!id.isEmpty())o.put("resource-id",id);
+        if(!cls.isEmpty())o.put("class",cls);
+        if(n.isClickable())o.put("clickable",true);
+        if(n.isScrollable())o.put("scrollable",true);
+        if(n.isEditable())o.put("editable",true);
+        if(n.isFocused())o.put("focused",true);
+        if(n.isSelected())o.put("selected",true);
+        if(n.isCheckable())o.put("checked",n.isChecked());
+        if(!n.isEnabled())o.put("enabled",false);
+        if(!n.isPassword()&&!n.isEditable()){
+            String t=str(n.getText()),d=str(n.getContentDescription());
+            if(!t.isEmpty())o.put("text",limit(t,textLimit));
+            if(!d.isEmpty())o.put("content-desc",limit(d,textLimit));
+        }
+        return o;
+    }
+    private static final class Entry{
+        final AccessibilityNodeInfo n;final int parent;
+        Entry(AccessibilityNodeInfo n,int parent){this.n=n;this.parent=parent;}
+    }
+    private JSONObject snapshot(String pkg,JSONObject opts,long deadline)throws Exception{
+        long start=SystemClock.uptimeMillis();
+        int max=bounded(opts,"max_nodes",350,1,700),textMax=bounded(opts,"text_limit",1000,40,3000);
+        boolean layout=opts.optBoolean("include_layout",false);
+        AccessibilityNodeInfo r=root(pkg,deadline);
+        String actual=str(r.getPackageName());Rect window=new Rect();r.getBoundsInScreen(window);
+        ArrayDeque<Entry> q=new ArrayDeque<>();q.push(new Entry(r,-1));
+        JSONArray nodes=new JSONArray();int visited=0,chars=0;boolean truncated=false;
+        try{
+            while(!q.isEmpty()){
+                checkTime(deadline);
+                if(visited++>=WALK_LIMIT||nodes.length()>=max||chars>OUTPUT_LIMIT/2){truncated=true;break;}
+                Entry e=q.pop();AccessibilityNodeInfo n=e.n;int parent=e.parent;
+                try{
+                    if(n.isPassword()||!n.isVisibleToUser())continue;
+                    boolean useful=layout||n.isEditable()||n.isClickable()||n.isScrollable()||
+                        !str(n.getText()).isEmpty()||!str(n.getContentDescription()).isEmpty()||!str(n.getViewIdResourceName()).isEmpty();
+                    if(useful){
+                        JSONObject item=node(n,nodes.length(),parent,textMax);parent=nodes.length();
+                        chars+=item.toString().length();nodes.put(item);
+                    }
+                    for(int i=n.getChildCount()-1;i>=0;i--){AccessibilityNodeInfo c=n.getChild(i);if(c!=null)q.push(new Entry(c,parent));}
+                }finally{n.recycle();}
+            }
+        }finally{while(!q.isEmpty())q.pop().n.recycle();}
+        return new JSONObject().put("package",actual).put("window_bounds","["+window.left+","+window.top+"]["+window.right+","+window.bottom+"]")
+            .put("nodes",nodes).put("visited",visited).put("truncated",truncated).put("elapsed_ms",SystemClock.uptimeMillis()-start);
+    }
+    private AccessibilityNodeInfo findOnce(String pkg,JSONObject sel,long deadline)throws Exception{
+        AccessibilityNodeInfo r=root(pkg,deadline);
+        ArrayDeque<AccessibilityNodeInfo> q=new ArrayDeque<>();q.push(r);
+        int wanted=bounded(sel,"index",0,0,100),match=0,visited=0;
+        try{
+            while(!q.isEmpty()&&visited++<WALK_LIMIT){
+                checkTime(deadline);AccessibilityNodeInfo n=q.pop();boolean keep=false;
+                try{
+                    if(n.isPassword()||!n.isVisibleToUser())continue;
+                    if(matches(n,sel)&&match++==wanted){keep=true;return n;}
+                    for(int i=n.getChildCount()-1;i>=0;i--){AccessibilityNodeInfo c=n.getChild(i);if(c!=null)q.push(c);}
+                }finally{if(!keep)n.recycle();}
+            }
+            return null;
+        }finally{while(!q.isEmpty())q.pop().recycle();}
+    }
+    private AccessibilityNodeInfo waitFind(String pkg,JSONObject selector,int timeout,long deadline)throws Exception{
+        long stop=Math.min(deadline,SystemClock.uptimeMillis()+timeout);
+        do{
+            checkTime(deadline);AccessibilityNodeInfo n;
+            try{n=findOnce(pkg,selector,deadline);}
+            catch(IOException e){if(timeout==0)throw e;n=null;}
+            if(n!=null)return n;
+            if(SystemClock.uptimeMillis()>=stop)break;
+            SystemClock.sleep(100);
+        }while(true);
+        throw new IOException("UI selector not found before timeout");
+    }
+    private static boolean clickNode(AccessibilityNodeInfo source){
+        AccessibilityNodeInfo n=AccessibilityNodeInfo.obtain(source);
+        try{
+            for(int i=0;i<12&&n!=null;i++){
+                if(n.isEnabled()&&!n.isPassword()&&n.isClickable()&&n.performAction(AccessibilityNodeInfo.ACTION_CLICK))return true;
+                AccessibilityNodeInfo parent=n.getParent();n.recycle();n=parent;
+            }
+            return false;
+        }finally{if(n!=null)n.recycle();}
+    }
+    private boolean tap(int x,int y){
+        long down=SystemClock.uptimeMillis();
+        MotionEvent a=MotionEvent.obtain(down,down,MotionEvent.ACTION_DOWN,x,y,0);
+        MotionEvent b=MotionEvent.obtain(down,down+20,MotionEvent.ACTION_UP,x,y,0);
+        a.setSource(InputDevice.SOURCE_TOUCHSCREEN);b.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+        try{return ui.injectInputEvent(a,true)&&ui.injectInputEvent(b,true);}finally{a.recycle();b.recycle();}
+    }
+    private boolean click(AccessibilityNodeInfo n){
+        if(!n.isEnabled()||n.isPassword())return false;
+        if(clickNode(n))return true;
+        Rect b=new Rect();n.getBoundsInScreen(b);return !b.isEmpty()&&tap(b.centerX(),b.centerY());
+    }
+    private boolean scroll(String pkg,JSONObject selector,String direction,long deadline)throws Exception{
+        int action="backward".equals(direction)?AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD:AccessibilityNodeInfo.ACTION_SCROLL_FORWARD;
+        AccessibilityNodeInfo n;
+        if(selector!=null){n=waitFind(pkg,selector,500,deadline);}
+        else{n=findOnce(pkg,new JSONObject().put("scrollable",true),deadline);}
+        if(n==null)return false;
+        try{return n.isEnabled()&&n.performAction(action);}finally{n.recycle();}
+    }
+    private JSONObject collect(String pkg,JSONObject step,long deadline)throws Exception{
+        int pages=bounded(step,"pages",5,1,15),settle=bounded(step,"settle_ms",250,50,2000);
+        String dir=step.optString("direction","forward");
+        if(!dir.equals("forward")&&!dir.equals("backward"))throw new IOException("Invalid scroll direction");
+        JSONArray out=new JSONArray();String last=null;int chars=0;String reason="page_limit";
+        for(int i=0;i<pages;i++){
+            JSONObject snap=snapshot(pkg,step,deadline);
+            JSONArray ns=snap.getJSONArray("nodes");String sig=ns.toString();
+            if(sig.equals(last)){reason="unchanged";break;}
+            if(chars+snap.toString().length()>OUTPUT_LIMIT/2){reason="output_limit";break;}
+            out.put(snap);chars+=snap.toString().length();last=sig;
+            if(i+1>=pages)break;
+            if(!scroll(pkg,step.optJSONObject("selector"),dir,deadline)){reason="end_or_scroll_rejected";break;}
+            SystemClock.sleep(settle);
+        }
+        return new JSONObject().put("pages",out).put("stop_reason",reason).put("page_count",out.length());
+    }
+    private JSONObject run(JSONObject req)throws Exception{
+        long start=SystemClock.uptimeMillis(),deadline=start+bounded(req,"max_ms",45000,1000,80000);
+        String pkg=req.optString("package","");
+        JSONArray steps=req.optJSONArray("steps");
+        if(steps==null||steps.length()==0||steps.length()>40)throw new IOException("Provide 1–40 steps");
+        boolean readOnly=req.optBoolean("read_only",false);
+        JSONArray results=new JSONArray();String error=null;int completed=0,output=0;
+        for(int i=0;i<steps.length();i++){
+            try{
+                checkTime(deadline);
+                JSONObject s=steps.getJSONObject(i);String op=s.getString("op"),guard=s.optString("package",pkg);
+                JSONObject result=new JSONObject().put("step",i).put("op",op);
+                if(readOnly&&!Set.of("snapshot","find","wait").contains(op))throw new IOException("Input not authorized");
+                switch(op){
+                    case "snapshot":result.put("data",snapshot(guard,s,deadline));break;
+                    case "find":case "wait":{
+                        JSONObject sel=s.getJSONObject("selector");
+                        AccessibilityNodeInfo n=waitFind(guard,sel,bounded(s,"timeout_ms",op.equals("wait")?3000:0,0,12000),deadline);
+                        try{result.put("data",node(n,0,-1,1000));}finally{n.recycle();}break;
+                    }
+                    case "click":{
+                        AccessibilityNodeInfo n=waitFind(guard,s.getJSONObject("selector"),bounded(s,"timeout_ms",2500,0,12000),deadline);
+                        try{if(!click(n))throw new IOException("Click rejected");result.put("accepted",true);}finally{n.recycle();}break;
+                    }
+                    case "set_text":{
+                        String value=s.getString("value");if(value.length()>8000)throw new IOException("Text too long");
+                        AccessibilityNodeInfo n;
+                        if(s.has("selector"))n=waitFind(guard,s.getJSONObject("selector"),bounded(s,"timeout_ms",2500,0,12000),deadline);
+                        else{
+                            AccessibilityNodeInfo r=root(guard,deadline);
+                            try{n=r.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);}finally{r.recycle();}
+                        }
+                        if(n==null)throw new IOException("No focused input");
+                        try{
+                            if(n.isPassword()||!n.isEditable()||!n.isEnabled())throw new IOException("Field is not a normal editable field");
+                            Bundle b=new Bundle();b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,value);
+                            if(!n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,b))throw new IOException("App rejected Unicode set_text");
+                            result.put("accepted",true).put("characters",value.length());
+                        }finally{n.recycle();}break;
+                    }
+                    case "tap":{
+                        AccessibilityNodeInfo r=root(guard,deadline);Rect bounds=new Rect();
+                        try{r.getBoundsInScreen(bounds);}finally{r.recycle();}
+                        int x=s.getInt("x"),y=s.getInt("y");if(!bounds.contains(x,y))throw new IOException("Tap outside active window");
+                        if(!tap(x,y))throw new IOException("Tap rejected");result.put("accepted",true);break;
+                    }
+                    case "scroll":{
+                        String dir=s.optString("direction","forward");
+                        if(!dir.equals("forward")&&!dir.equals("backward"))throw new IOException("Invalid direction");
+                        if(!scroll(guard,s.optJSONObject("selector"),dir,deadline))throw new IOException("Scroll rejected or end of list");
+                        result.put("accepted",true);break;
+                    }
+                    case "collect":result.put("data",collect(guard,s,deadline));break;
+                    case "back":case "home":{
+                        AccessibilityNodeInfo r=root(guard,deadline);r.recycle();
+                        int action=op.equals("back")?AccessibilityService.GLOBAL_ACTION_BACK:AccessibilityService.GLOBAL_ACTION_HOME;
+                        if(!ui.performGlobalAction(action))throw new IOException("Global action rejected");
+                        result.put("accepted",true);break;
+                    }
+                    case "sleep":SystemClock.sleep(bounded(s,"ms",200,0,2000));break;
+                    default:throw new IOException("Unsupported operation: "+op);
+                }
+                completed++;
+                output+=result.toString().length();
+                if(output>OUTPUT_LIMIT){error="Response limit reached after completed step "+i;break;}
+                results.put(result);
+                if(!op.equals("sleep")&&!op.equals("snapshot")&&!op.equals("find")&&!op.equals("wait")&&!op.equals("collect"))
+                    SystemClock.sleep(bounded(s,"settle_ms",100,0,2000));
+            }catch(Exception e){error=safeError(e);break;}
+        }
+        JSONObject response=new JSONObject().put("ok",error==null).put("engine","persistent_uiautomation")
+            .put("completed",completed).put("results",results).put("elapsed_ms",SystemClock.uptimeMillis()-start);
+        if(error!=null)response.put("error",error);
+        return response;
+    }
+}

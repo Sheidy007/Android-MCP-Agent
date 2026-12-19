@@ -28,6 +28,7 @@ public final class TunnelService extends Service implements Bridge {
     private volatile boolean adbVerified=false;
     private volatile boolean active=false, allowInput=false, allowShell=false;
     private volatile Session session;
+    private volatile FastUiClient fastUi;
     private final Handler main=new Handler(Looper.getMainLooper());
     private final ExecutorService commands=Executors.newSingleThreadExecutor();
     private final ExecutorService tunnel=Executors.newSingleThreadExecutor();
@@ -93,7 +94,7 @@ public final class TunnelService extends Service implements Bridge {
     @Override public void onDestroy(){
         active=false;running=false;ready=false;main.removeCallbacksAndMessages(null);
         Session s=session;if(s!=null)s.stop();
-        commands.shutdownNow();tunnel.shutdownNow();
+        closeFastUi();commands.shutdownNow();tunnel.shutdownNow();
         super.onDestroy();
     }
     @Override public void state(String value){
@@ -134,14 +135,14 @@ public final class TunnelService extends Service implements Bridge {
         try {f=commands.submit(()->execute(name,new JSONObject(args)));}
         catch(RejectedExecutionException e){return fail("Session stopped");}
         int timeout=25;
-        if(name.equals("adb_install")||name.equals("adb_push"))timeout=100;
+        if(name.equals("adb_install")||name.equals("adb_push")||name.equals("ui_batch")||name.equals("ui_snapshot"))timeout=90;
         else if(name.equals("adb_shell")){try{timeout=Math.max(1,Math.min(90,new JSONObject(args).optInt("timeout_seconds",30)));}catch(Exception ignored){}}
         try{return f.get(timeout,TimeUnit.SECONDS);}
-        catch(TimeoutException e){f.cancel(true);return fail("ADB operation timed out. Check result before retrying.");}
+        catch(TimeoutException e){f.cancel(true);if(name.startsWith("ui_")||name.equals("get_ui_tree"))closeFastUi();return fail("ADB operation timed out. Check result before retrying.");}
         catch(InterruptedException e){f.cancel(true);Thread.currentThread().interrupt();return fail("Interrupted");}
         catch(ExecutionException e){
             Throwable cause=e.getCause();String msg=cause.getMessage();
-            if(name.startsWith("adb_")&&msg!=null)return fail("ADB: "+msg.substring(0,Math.min(400,msg.length())));
+            if((name.startsWith("adb_")||name.startsWith("ui_"))&&msg!=null)return fail("ADB: "+msg.substring(0,Math.min(400,msg.length())));
             return fail("ADB command failed: "+cause.getClass().getSimpleName());
         }
     }
@@ -163,7 +164,18 @@ public final class TunnelService extends Service implements Bridge {
             }
         }
         if(getSystemService(KeyguardManager.class).isKeyguardLocked()||!getSystemService(PowerManager.class).isInteractive())return fail("Unlock and wake phone manually");
-        if(!allowInput&&!Set.of("get_screen","get_ui_tree","list_apps").contains(name))return fail("Input not authorized for this session");
+        if(!allowInput&&!Set.of("get_screen","get_ui_tree","list_apps","ui_snapshot","ui_batch").contains(name))return fail("Input not authorized for this session");
+        if(name.equals("ui_batch")){
+            JSONObject req=new JSONObject(a.toString()).put("read_only",!allowInput);
+            return ok(fastRequest(adb,req).toString());
+        }
+        if(name.equals("ui_snapshot")){
+            JSONObject step=new JSONObject(a.toString()).put("op","snapshot");
+            JSONObject req=new JSONObject().put("read_only",true).put("steps",new JSONArray().put(step));
+            JSONObject response=fastRequest(adb,req);
+            if(!response.optBoolean("ok"))return fail(response.optString("error","Snapshot failed"));
+            return ok(response.getJSONArray("results").getJSONObject(0).getJSONObject("data").toString());
+        }
         DisplayMetrics m=new DisplayMetrics();getSystemService(WindowManager.class).getDefaultDisplay().getRealMetrics(m);
         if(m.widthPixels<=0||m.heightPixels<=0)throw new IOException("No display");
         switch(name){
@@ -185,20 +197,20 @@ public final class TunnelService extends Service implements Bridge {
                 if(launch==null||launch.getComponent()==null)return fail("App not launchable");
                 String component=launch.getComponent().flattenToShortString();
                 if(!component.matches("[A-Za-z0-9_.$/]+"))return fail("Unsupported activity name");
-                return ok(adb.shell("am start -n "+component));
+                return shellReply(adb,"am start -n "+component);
             }
             case "get_screen": return screenshot(adb);
             case "get_ui_tree": return uiTree(adb);
-            case "tap": return ok(adb.shell("input tap "+coord(a,"x",m.widthPixels)+" "+coord(a,"y",m.heightPixels)));
-            case "swipe": return ok(adb.shell("input swipe "+coord(a,"x1",m.widthPixels)+" "+coord(a,"y1",m.heightPixels)+" "+coord(a,"x2",m.widthPixels)+" "+coord(a,"y2",m.heightPixels)+" "+integer(a,"duration_ms",100,1000)));
+            case "tap": return shellReply(adb,"input tap "+coord(a,"x",m.widthPixels)+" "+coord(a,"y",m.heightPixels));
+            case "swipe": return shellReply(adb,"input swipe "+coord(a,"x1",m.widthPixels)+" "+coord(a,"y1",m.heightPixels)+" "+coord(a,"x2",m.widthPixels)+" "+coord(a,"y2",m.heightPixels)+" "+integer(a,"duration_ms",100,1000));
             case "type_text": {
                 String s=a.getString("text");
                 if(!s.matches("[A-Za-z0-9 .,_@!?-]{1,60}"))return fail("Only short ASCII text; no passwords or shell syntax");
-                return ok(adb.shell("input text '"+s.replace(" ","%s")+"'"));
+                return shellReply(adb,"input text '"+s.replace(" ","%s")+"'");
             }
-            case "press_back": return ok(adb.shell("input keyevent 4"));
-            case "press_home": return ok(adb.shell("input keyevent 3"));
-            case "press_enter": return ok(adb.shell("input keyevent 66"));
+            case "press_back": return shellReply(adb,"input keyevent 4");
+            case "press_home": return shellReply(adb,"input keyevent 3");
+            case "press_enter": return shellReply(adb,"input keyevent 66");
             default: return fail("Unknown tool");
         }
     }
@@ -208,7 +220,7 @@ public final class TunnelService extends Service implements Bridge {
     }
     private static int coord(JSONObject a,String name,int size)throws JSONException{return (int)Math.round(integer(a,name,0,1000)*(size-1)/1000.0);}
     private String screenshot(LocalAdb adb)throws Exception{
-        byte[] raw=adb.readService("exec:screencap -p",32*1024*1024);
+        byte[] raw=new AdbOperations(this,adb).capturePng();
         Bitmap b=BitmapFactory.decodeByteArray(raw,0,raw.length);
         if(b==null)return fail("ADB screenshot unavailable");
         int w=b.getWidth(),h=b.getHeight();double scale=Math.min(1,1200.0/Math.max(w,h));
@@ -219,28 +231,48 @@ public final class TunnelService extends Service implements Bridge {
             return new JSONObject().put("ok",true).put("message","ADB screen "+w+"×"+h+"; normalized coordinates 0–1000").put("image",Base64.encodeToString(out.toByteArray(),Base64.NO_WRAP)).put("mime","image/jpeg").toString();
         }finally{if(reduced!=b)reduced.recycle();b.recycle();}
     }
+    private void closeFastUi(){
+        FastUiClient c=fastUi;fastUi=null;if(c!=null)c.close();
+    }
+    private JSONObject fastRequest(LocalAdb adb,JSONObject req)throws Exception{
+        if(!active)throw new IOException("Session stopped");
+        FastUiClient c=fastUi;
+        if(c==null){c=new FastUiClient(this,adb);fastUi=c;}
+        try{return c.request(req);}catch(Exception e){closeFastUi();throw e;}
+    }
+    private String shellReply(LocalAdb adb,String command)throws Exception{
+        AdbOperations.Result r=new AdbOperations(this,adb).shell(command);
+        return r.exit==0?ok(r.stdout.trim()):fail("ADB exit "+r.exit+": "+r.stderr.substring(0,Math.min(350,r.stderr.length())));
+    }
     private String uiTree(LocalAdb adb)throws Exception{
-        String path="/data/local/tmp/mcp_ui_"+Long.toHexString(System.nanoTime())+".xml";
-        byte[] data;
         try{
-            adb.shell("uiautomator dump "+path);
-            data=adb.readService("exec:cat "+path,1024*1024);
-        }finally{try{adb.shell("rm "+path);}catch(Exception ignored){}}
-        XmlPullParser p=Xml.newPullParser();p.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL,false);p.setInput(new ByteArrayInputStream(data),"UTF-8");
-        JSONArray result=new JSONArray();
-        for(int event=p.getEventType();event!=XmlPullParser.END_DOCUMENT&&result.length()<150;event=p.next()){
-            if(event!=XmlPullParser.START_TAG||!"node".equals(p.getName()))continue;
-            if("true".equals(p.getAttributeValue(null,"password")))continue;
-            String cls=p.getAttributeValue(null,"class");
-            boolean editable=cls!=null&&cls.contains("EditText");
-            JSONObject node=new JSONObject();
-            for(String field:new String[]{"package","class","resource-id","bounds","clickable","text","content-desc"}){
-                if(editable&&(field.equals("text")||field.equals("content-desc")))continue;
-                String v=p.getAttributeValue(null,field);if(v!=null&&!v.isEmpty())node.put(field,v.substring(0,Math.min(160,v.length())));
+            JSONObject req=new JSONObject().put("read_only",true).put("max_ms",8000)
+                .put("steps",new JSONArray().put(new JSONObject().put("op","snapshot").put("max_nodes",350)));
+            JSONObject result=fastRequest(adb,req);
+            if(result.optBoolean("ok"))return ok(result.getJSONArray("results").getJSONObject(0).getJSONObject("data").toString());
+        }catch(Exception e){closeFastUi();}
+        // Compatibility fallback: shell-v2 and compressed dump, no broken legacy exec stream.
+        String path="/data/local/tmp/mcp_ui_"+Long.toHexString(System.nanoTime())+".xml";
+        AdbOperations.Result raw=new AdbOperations(this,adb).shell("uiautomator dump --compressed "+path+" >/dev/null && cat "+path+"; rc=$?; rm -f "+path+"; exit $rc");
+        if(raw.exit!=0||raw.truncated)return fail("UI dump unavailable or too large");
+        XmlPullParser p=Xml.newPullParser();p.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL,false);
+        p.setInput(new StringReader(raw.stdout));
+        JSONArray result=new JSONArray();String pkg="";
+        for(int event=p.getEventType();event!=XmlPullParser.END_DOCUMENT&&result.length()<350;event=p.next()){
+            if(event!=XmlPullParser.START_TAG||!"node".equals(p.getName())||"true".equals(p.getAttributeValue(null,"password")))continue;
+            String cls=p.getAttributeValue(null,"class"),id=p.getAttributeValue(null,"resource-id"),t=p.getAttributeValue(null,"text"),desc=p.getAttributeValue(null,"content-desc");
+            if(pkg.isEmpty()&&p.getAttributeValue(null,"package")!=null)pkg=p.getAttributeValue(null,"package");
+            boolean edit=cls!=null&&cls.contains("EditText");
+            boolean click="true".equals(p.getAttributeValue(null,"clickable")),scroll="true".equals(p.getAttributeValue(null,"scrollable"));
+            if(!edit&&!click&&!scroll&&(id==null||id.isEmpty())&&(t==null||t.isEmpty())&&(desc==null||desc.isEmpty()))continue;
+            JSONObject n=new JSONObject();
+            for(String field:new String[]{"class","resource-id","bounds","text","content-desc"}){
+                if(edit&&(field.equals("text")||field.equals("content-desc")))continue;
+                String v=p.getAttributeValue(null,field);if(v!=null&&!v.isEmpty())n.put(field,v.substring(0,Math.min(1000,v.length())));
             }
-            result.put(node);
+            if(edit)n.put("editable",true);if(click)n.put("clickable",true);if(scroll)n.put("scrollable",true);result.put(n);
         }
-        return ok(result.toString());
+        return ok(new JSONObject().put("engine","compressed_dump").put("package",pkg).put("nodes",result).put("truncated",result.length()>=350).toString());
     }
     private static String ok(String text){return reply(true,text.isEmpty()?"ADB command sent":text);}
     private static String fail(String text){return reply(false,text);}

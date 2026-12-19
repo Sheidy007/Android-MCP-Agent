@@ -25,14 +25,27 @@ final class AdbOperations {
         String stdout="",stderr="";
         JSONObject json()throws Exception{return new JSONObject().put("exit_code",exit).put("stdout",stdout).put("stderr",stderr).put("truncated",truncated);}
     }
+    private static final class RawResult{
+        int exit=-1;boolean truncated;byte[] stdout,stderr;
+    }
     Result shell(String command)throws Exception{
+        RawResult raw=runRaw(command,MAX_OUTPUT);
+        Result result=new Result();result.exit=raw.exit;result.truncated=raw.truncated;
+        result.stdout=new String(raw.stdout,StandardCharsets.UTF_8);result.stderr=new String(raw.stderr,StandardCharsets.UTF_8);return result;
+    }
+    byte[] capturePng()throws Exception{
+        RawResult raw=runRaw("screencap -p",32*1024*1024);
+        if(raw.exit!=0||raw.truncated||raw.stdout.length==0)throw new IOException("screencap failed");
+        return raw.stdout;
+    }
+    private RawResult runRaw(String command,int maxOutput)throws Exception{
         byte[] utf=command.getBytes(StandardCharsets.UTF_8);
         if(utf.length==0||utf.length>8192||command.indexOf('\0')>=0)throw new IOException("Command must contain 1–8192 UTF-8 bytes");
         // ASCII destination avoids LibADB's character-vs-byte allocation problem.
         String encoded=Base64.encodeToString(utf,Base64.NO_WRAP);
         String destination="shell,v2,raw:sh -c \"$(printf %s "+encoded+" | base64 -d)\"";
         if(destination.length()+1>adb.maxData())throw new IOException("Command exceeds negotiated ADB packet size");
-        Result result=new Result();
+        RawResult result=new RawResult();
         ByteArrayOutputStream stdout=new ByteArrayOutputStream(),stderr=new ByteArrayOutputStream();
         try(AdbStream s=adb.service(destination);DataInputStream in=new DataInputStream(s.openInputStream())){
             // Close stdin; a fast command can already have exited, so preserve its output.
@@ -50,12 +63,12 @@ final class AdbOperations {
                 while(n>0){
                     int take=Math.min(n,buf.length);in.readFully(buf,0,take);n-=take;
                     ByteArrayOutputStream out=id==1?stdout:id==2?stderr:null;
-                    if(out!=null){int keep=Math.min(take,Math.max(0,MAX_OUTPUT-stdout.size()-stderr.size()));out.write(buf,0,keep);if(keep<take)result.truncated=true;}
+                    if(out!=null){int keep=Math.min(take,Math.max(0,maxOutput-stdout.size()-stderr.size()));out.write(buf,0,keep);if(keep<take)result.truncated=true;}
                     if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
                 }
             }
         }
-        result.stdout=stdout.toString("UTF-8");result.stderr=stderr.toString("UTF-8");return result;
+        result.stdout=stdout.toByteArray();result.stderr=stderr.toByteArray();return result;
     }
     JSONObject agentInfo()throws Exception{
         PackageInfo info=context.getPackageManager().getPackageInfo(context.getPackageName(),PackageManager.GET_SIGNING_CERTIFICATES);
