@@ -124,7 +124,7 @@ public final class LocalShellMain {
             // in onTransact. No paths in the application sandbox are exposed.
             try(OutputStream out=new ParcelFileDescriptor.AutoCloseOutputStream(ParcelFileDescriptor.dup(target.getFileDescriptor()))){
                 switch(op){
-                    case "ping":return;
+                    case "ping":out.write(new JSONObject().put("uid",android.os.Process.myUid()).put("protocol",1).toString().getBytes(StandardCharsets.UTF_8));return;
                     case "ui":{
                         if(engine==null){
                             uiThread=new HandlerThread("Local-shell-UI");uiThread.start();

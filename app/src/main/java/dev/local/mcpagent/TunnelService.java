@@ -470,7 +470,7 @@ public final class TunnelService extends Service implements Bridge {
     }
     private String shellReply(LocalAdb adb,String command)throws Exception{
         AdbOperations.Result r=operations(adb).shell(command,20,false);
-        return r.exit==0?ok(r.stdout.trim()):fail("ADB exit "+r.exit+": "+r.stderr.substring(0,Math.min(350,r.stderr.length())));
+        return r.exit==0?ok(r.stdout.trim()):r.exit<0?fail("Command dispatched; exit not confirmed. Inspect current state before retrying.") :fail("ADB exit "+r.exit+": "+r.stderr.substring(0,Math.min(350,r.stderr.length())));
     }
     private String uiTree(LocalAdb adb)throws Exception{
         JSONObject req=new JSONObject().put("read_only",true).put("max_ms",15000)

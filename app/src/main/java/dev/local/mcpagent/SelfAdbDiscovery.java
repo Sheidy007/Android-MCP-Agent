@@ -5,6 +5,7 @@ import android.net.nsd.NsdManager;
 import android.net.nsd.NsdServiceInfo;
 import android.net.wifi.WifiManager;
 import android.os.SystemClock;
+import android.os.Build;
 import java.io.IOException;
 import java.net.*;
 import java.util.*;
@@ -19,6 +20,13 @@ final class SelfAdbDiscovery {
         if(host.isLoopbackAddress())return true;
         try{return NetworkInterface.getByInetAddress(host)!=null;}
         catch(SocketException e){return false;}
+    }
+    private static boolean localService(NsdServiceInfo info){
+        if(Build.VERSION.SDK_INT>=34){
+            for(InetAddress addr:info.getHostAddresses())if(local(addr))return true;
+            return false;
+        }
+        return local(info.getHost());
     }
     static int discover(Context context,int timeoutMs)throws Exception{
         NsdManager nsd=context.getSystemService(NsdManager.class);
@@ -57,7 +65,7 @@ final class SelfAdbDiscovery {
                 NsdServiceInfo info;
                 try{info=result.get(Math.min(2000,Math.max(1,deadline-SystemClock.elapsedRealtime())),TimeUnit.MILLISECONDS);}
                 catch(TimeoutException e){break;}
-                if(info!=null&&local(info.getHost())&&info.getPort()>0&&info.getPort()<=65535)
+                if(info!=null&&localService(info)&&info.getPort()>0&&info.getPort()<=65535)
                     return info.getPort();
             }
             throw new IOException("Local ADB port not discovered; enable wireless debugging or enter port manually");

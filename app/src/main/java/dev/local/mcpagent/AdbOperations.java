@@ -11,11 +11,15 @@ import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import javax.net.ssl.HttpsURLConnection;
 
 /** Generic device-side ADB shell and single-device file/package operations. */
 final class AdbOperations {
     private static final int MAX_OUTPUT=256*1024, MAX_INLINE=1024*1024, MAX_DOWNLOAD=256*1024*1024;
+    private static final ScheduledThreadPoolExecutor TIMER=new ScheduledThreadPoolExecutor(1,r->{Thread t=new Thread(r,"ADB-deadline");t.setDaemon(true);return t;});
+    static {TIMER.setRemoveOnCancelPolicy(true);}
     private final Context context;
     private final LocalAdb adb;
     private final LocalShellClient local;
@@ -23,17 +27,17 @@ final class AdbOperations {
     AdbOperations(Context context,LocalAdb adb,LocalShellClient local){this.context=context;this.adb=adb;this.local=local;}
     static final class Result {
         int exit=-1;
-        boolean truncated;
+        boolean truncated,timedOut;
         String stdout="",stderr="";
-        JSONObject json()throws Exception{return new JSONObject().put("exit_code",exit).put("stdout",stdout).put("stderr",stderr).put("truncated",truncated);}
+        JSONObject json()throws Exception{return new JSONObject().put("exit_code",exit).put("stdout",stdout).put("stderr",stderr).put("truncated",truncated).put("outcome",exit<0?"unknown":exit==0?"success":"failed").put("timed_out",timedOut);}
     }
     static final class RawResult{
-        int exit=-1;boolean truncated;byte[] stdout,stderr;
+        int exit=-1;boolean truncated,timedOut;byte[] stdout,stderr;
     }
     Result shell(String command)throws Exception{return shell(command,30,true);}
     Result shell(String command,int timeout,boolean privileged)throws Exception{
         RawResult raw=runRaw(command,MAX_OUTPUT,timeout,privileged);
-        Result result=new Result();result.exit=raw.exit;result.truncated=raw.truncated;
+        Result result=new Result();result.exit=raw.exit;result.truncated=raw.truncated;result.timedOut=raw.timedOut;
         result.stdout=new String(raw.stdout,StandardCharsets.UTF_8);result.stderr=new String(raw.stderr,StandardCharsets.UTF_8);return result;
     }
     byte[] capturePng()throws Exception{
@@ -50,29 +54,26 @@ final class AdbOperations {
         String destination="shell,v2,raw:sh -c \"$(printf %s "+encoded+" | base64 -d)\"";
         if(destination.length()+1>adb.maxData())throw new IOException("Command exceeds negotiated ADB packet size");
         RawResult result=new RawResult();
-        ByteArrayOutputStream stdout=new ByteArrayOutputStream(),stderr=new ByteArrayOutputStream();
-        try(AdbStream s=adb.service(destination);DataInputStream in=new DataInputStream(s.openInputStream())){
-            // Close stdin; a fast command can already have exited, so preserve its output.
+        AdbStream stream=adb.service(destination);
+        AtomicBoolean expired=new AtomicBoolean(false);
+        ScheduledFuture<?> alarm=TIMER.schedule(()->{
+            expired.set(true);try{stream.close();}catch(IOException ignored){}
+        },Math.max(1,Math.min(90,timeout)),TimeUnit.SECONDS);
+        try{
             byte[] eof={4,0,0,0,0};
-            try{s.write(eof,0,eof.length);s.flush();}catch(IOException ignored){}
-            byte[] header=new byte[5],buf=new byte[8192];
-            for(;;){
-                in.readFully(header);
-                int id=header[0]&255,n=ByteBuffer.wrap(header,1,4).order(ByteOrder.LITTLE_ENDIAN).getInt();
-                if(n<0||n>16*1024*1024)throw new IOException("Invalid shell-v2 packet");
-                if(id==3){
-                    if(n!=1)throw new IOException("Invalid shell exit packet");
-                    in.readFully(buf,0,1);result.exit=buf[0]&255;break;
-                }
-                while(n>0){
-                    int take=Math.min(n,buf.length);in.readFully(buf,0,take);n-=take;
-                    ByteArrayOutputStream out=id==1?stdout:id==2?stderr:null;
-                    if(out!=null){int keep=Math.min(take,Math.max(0,maxOutput-stdout.size()-stderr.size()));out.write(buf,0,keep);if(keep<take)result.truncated=true;}
-                    if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
-                }
-            }
+            try{stream.write(eof,0,eof.length);stream.flush();}catch(IOException ignored){}
+            ShellV2Reader.Decoded decoded=ShellV2Reader.read(stream.openInputStream(),maxOutput);
+            result.exit=decoded.exit;result.truncated=decoded.truncated;
+            result.stdout=decoded.stdout;result.stderr=decoded.stderr;
+            result.timedOut=expired.get()&&decoded.exit<0;
+        }catch(IOException e){
+            if(!expired.get())throw e;
+            result.timedOut=true;result.stdout=new byte[0];result.stderr=new byte[0];
+        }finally{
+            alarm.cancel(false);
+            try{stream.close();}catch(IOException ignored){}
         }
-        result.stdout=stdout.toByteArray();result.stderr=stderr.toByteArray();return result;
+        return result;
     }
     JSONObject agentInfo()throws Exception{
         PackageInfo info=context.getPackageManager().getPackageInfo(context.getPackageName(),PackageManager.GET_SIGNING_CERTIFICATES);
@@ -148,7 +149,7 @@ final class AdbOperations {
         File tmp=File.createTempFile("mcp-transfer-",".apk",context.getCacheDir());
         HttpsURLConnection c=(HttpsURLConnection)u.openConnection();
         c.setConnectTimeout(12000);c.setReadTimeout(20000);c.setInstanceFollowRedirects(true);
-        c.setRequestProperty("User-Agent","Android-MCP-Agent/0.3.3");
+        c.setRequestProperty("User-Agent","Android-MCP-Agent/0.3.4");
         boolean ok=false;
         try{
             int code=c.getResponseCode();if(code!=200)throw new IOException("Download HTTP "+code);

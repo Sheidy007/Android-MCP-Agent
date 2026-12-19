@@ -63,7 +63,9 @@ final class LocalShellClient implements Closeable {
                 // EOF does not prove that the launch failed. The handshake is authoritative.
             }
             if(!c.attached.await(12,TimeUnit.SECONDS)||!c.isAlive())throw new IOException("Local shell did not attach");
-            c.invoke(new JSONObject().put("op","ping"),null,1024);
+            JSONObject health=new JSONObject(new String(c.invoke(new JSONObject().put("op","ping"),null,1024),StandardCharsets.UTF_8));
+            if(health.optInt("uid",-1)!=2000||health.optInt("protocol")!=1)
+                throw new IOException("Local shell UID/protocol probe failed");
             success=true;return c;
         }finally{
             synchronized(LocalShellClient.class){if(pending==c)pending=null;}

@@ -29,7 +29,7 @@ public final class FastUiMain {
     // Only a counter is kept by the asynchronous event callback. Screen text
     // is collected on demand, not recorded or pushed in the background.
     private final Object changeLock=new Object();
-    private long eventSeq=0;
+    private long eventSeq=0,lastStructuralMs=0;
     private JSONObject observation;
     private String observationKey="",observationId="";
     private long observedSeq=-1;
@@ -45,7 +45,15 @@ public final class FastUiMain {
                 type==AccessibilityEvent.TYPE_VIEW_FOCUSED||
                 type==AccessibilityEvent.TYPE_VIEW_SELECTED||
                 type==AccessibilityEvent.TYPE_VIEW_CLICKED){
-                synchronized(changeLock){eventSeq++;changeLock.notifyAll();}
+                synchronized(changeLock){
+                    eventSeq++;
+                    if(type==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED||
+                        type==AccessibilityEvent.TYPE_WINDOWS_CHANGED||
+                        type==AccessibilityEvent.TYPE_VIEW_SCROLLED){
+                        lastStructuralMs=SystemClock.uptimeMillis();
+                    }
+                    changeLock.notifyAll();
+                }
             }
         });
     }
@@ -61,11 +69,28 @@ public final class FastUiMain {
             return true;
         }
     }
+    /**
+     * Wait for a short structural quiet interval, not just the first event.
+     * Content-only churn (video, clocks, counters) cannot extend the budget.
+     * Explicit settle_ms remains an exact user-controlled delay.
+     */
     private void settle(JSONObject step,long before,long deadline,int fallback)throws Exception{
         if(step.has("settle_ms")){
             SystemClock.sleep(Math.min(bounded(step,"settle_ms",fallback,0,2000),Math.max(0,deadline-SystemClock.uptimeMillis())));
-        }else{
-            awaitChange(before,Math.min(deadline,SystemClock.uptimeMillis()+fallback));
+            return;
+        }
+        long start=SystemClock.uptimeMillis(),end=Math.min(deadline,start+Math.max(fallback,350));
+        synchronized(changeLock){
+            for(;;){
+                long now=SystemClock.uptimeMillis();
+                boolean changed=eventSeq!=before;
+                long quietUntil=lastStructuralMs>=start-50?lastStructuralMs+100:start+70;
+                long minUntil=start+(changed?70:Math.min(fallback,100));
+                long readyAt=Math.max(quietUntil,minUntil);
+                if(now>=end||now>=readyAt)return;
+                try{changeLock.wait(Math.max(1,Math.min(end,readyAt)-now));}
+                catch(InterruptedException e){Thread.currentThread().interrupt();throw new InterruptedIOException("UI settle interrupted");}
+            }
         }
     }
     public static void main(String[] args){
@@ -123,7 +148,7 @@ public final class FastUiMain {
         Throwable t=e instanceof java.lang.reflect.InvocationTargetException&&e.getCause()!=null?e.getCause():e;
         String m=t.getMessage();return t.getClass().getSimpleName()+(m==null?"":": "+m.substring(0,Math.min(180,m.length())));
     }
-    private static void checkTime(long deadline)throws IOException{if(SystemClock.uptimeMillis()>=deadline)throw new IOException("Batch deadline reached");}
+    private static void checkTime(long deadline)throws IOException{if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Batch interrupted");if(SystemClock.uptimeMillis()>=deadline)throw new IOException("Batch deadline reached");}
     private static String str(CharSequence c){return c==null?"":c.toString();}
     private static String limit(String s,int n){return s.length()<=n?s:s.substring(0,n);}
     private static int bounded(JSONObject j,String key,int fallback,int min,int max)throws JSONException{
@@ -190,7 +215,7 @@ public final class FastUiMain {
         AccessibilityNodeInfo r=root(pkg,deadline);
         String actual=str(r.getPackageName());Rect window=new Rect();r.getBoundsInScreen(window);
         ArrayDeque<Entry> q=new ArrayDeque<>();q.push(new Entry(r,-1));
-        JSONArray nodes=new JSONArray();int visited=0,chars=0;boolean truncated=false;
+        JSONArray nodes=new JSONArray();int visited=0,chars=0;boolean truncated=false;long before=revision();
         try{
             while(!q.isEmpty()){
                 checkTime(deadline);
@@ -209,13 +234,29 @@ public final class FastUiMain {
             }
         }finally{while(!q.isEmpty())q.pop().n.recycle();}
         return new JSONObject().put("package",actual).put("window_bounds","["+window.left+","+window.top+"]["+window.right+","+window.bottom+"]")
-            .put("nodes",nodes).put("visited",visited).put("truncated",truncated).put("elapsed_ms",SystemClock.uptimeMillis()-start);
+            .put("nodes",nodes).put("visited",visited).put("truncated",truncated).put("changed_during_read",revision()!=before).put("elapsed_ms",SystemClock.uptimeMillis()-start);
     }
     private AccessibilityNodeInfo findOnce(String pkg,JSONObject sel,long deadline)throws Exception{
         AccessibilityNodeInfo r=root(pkg,deadline);
         ArrayDeque<AccessibilityNodeInfo> q=new ArrayDeque<>();q.push(r);
         int wanted=bounded(sel,"index",0,0,100),match=0,visited=0;
         try{
+            // Fully qualified resource IDs have a native lookup path. Only
+            // use a unique refreshed result; ambiguous matches retain DFS order.
+            String id=sel.optString("id","");
+            if(wanted==0&&id.contains(":id/")){
+                List<AccessibilityNodeInfo> nativeHits=r.findAccessibilityNodeInfosByViewId(id);
+                if(nativeHits!=null){
+                    AccessibilityNodeInfo unique=null;int count=0;
+                    try{
+                        for(AccessibilityNodeInfo hit:nativeHits){
+                            if(hit.refresh()&&matches(hit,sel)&&
+                               (pkg.isEmpty()||pkg.equals(str(hit.getPackageName())))){unique=hit;count++;}
+                        }
+                        if(count==1)return AccessibilityNodeInfo.obtain(unique);
+                    }finally{for(AccessibilityNodeInfo hit:nativeHits)hit.recycle();}
+                }
+            }
             while(!q.isEmpty()&&visited++<WALK_LIMIT){
                 checkTime(deadline);AccessibilityNodeInfo n=q.pop();boolean keep=false;
                 try{
@@ -257,7 +298,7 @@ public final class FastUiMain {
         try{return ui.injectInputEvent(a,true)&&ui.injectInputEvent(b,true);}finally{a.recycle();b.recycle();}
     }
     private boolean click(AccessibilityNodeInfo n){
-        if(!n.isEnabled()||n.isPassword())return false;
+        if(!n.refresh()||!n.isVisibleToUser()||!n.isEnabled()||n.isPassword())return false;
         if(clickNode(n))return true;
         Rect b=new Rect();n.getBoundsInScreen(b);return !b.isEmpty()&&tap(b.centerX(),b.centerY());
     }
@@ -267,25 +308,85 @@ public final class FastUiMain {
         if(selector!=null){n=waitFind(pkg,selector,500,deadline);}
         else{n=findOnce(pkg,new JSONObject().put("scrollable",true),deadline);}
         if(n==null)return false;
-        try{return n.isEnabled()&&n.performAction(action);}finally{n.recycle();}
+        try{return n.refresh()&&n.isVisibleToUser()&&n.isEnabled()&&n.performAction(action);}finally{n.recycle();}
+    }
+    private boolean overlappingScroll(String pkg,JSONObject selector,String direction,long deadline)throws Exception{
+        if(selector==null)throw new IOException("Overlap scrolling requires a specific scrollable selector");
+        AccessibilityNodeInfo n=waitFind(pkg,selector,500,deadline);
+        Rect b=new Rect();
+        try{
+            if(!n.refresh()||!n.isVisibleToUser()||!n.isEnabled()||!n.isScrollable())return false;
+            n.getBoundsInScreen(b);
+        }finally{n.recycle();}
+        AccessibilityNodeInfo r=root(pkg,deadline);Rect window=new Rect();
+        try{r.getBoundsInScreen(window);}finally{r.recycle();}
+        if(!b.intersect(window)||b.height()<160||b.width()<80)return false;
+        int x=b.centerX();
+        int top=b.top+(int)(b.height()*0.22),bottom=b.top+(int)(b.height()*0.78);
+        int y1="forward".equals(direction)?bottom:top,y2="forward".equals(direction)?top:bottom;
+        long down=SystemClock.uptimeMillis();
+        boolean pressed=false;
+        try{
+            for(int i=0;i<=8;i++){
+                checkTime(deadline);
+                if(i>0)SystemClock.sleep(28);
+                int action=i==0?MotionEvent.ACTION_DOWN:i==8?MotionEvent.ACTION_UP:MotionEvent.ACTION_MOVE;
+                float y=y1+(y2-y1)*(i/8f);
+                MotionEvent event=MotionEvent.obtain(down,SystemClock.uptimeMillis(),action,x,y,0);
+                event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+                boolean ok;
+                try{ok=ui.injectInputEvent(event,true);}finally{event.recycle();}
+                if(!ok)throw new IOException("Scroll gesture rejected; inspect before retrying");
+                pressed=i<8;
+            }
+            return true;
+        }finally{
+            if(pressed){
+                MotionEvent cancel=MotionEvent.obtain(down,SystemClock.uptimeMillis(),MotionEvent.ACTION_CANCEL,x,y2,0);
+                cancel.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+                try{ui.injectInputEvent(cancel,true);}finally{cancel.recycle();}
+            }
+        }
     }
     private JSONObject collect(String pkg,JSONObject step,long deadline)throws Exception{
-        int pages=bounded(step,"pages",5,1,15),settle=bounded(step,"settle_ms",250,50,2000);
+        int pages=bounded(step,"pages",5,1,15),settle=bounded(step,"settle_ms",250,0,2000);
         String dir=step.optString("direction","forward");
+        String mode=step.optString("scroll_mode","accessibility");
         if(!dir.equals("forward")&&!dir.equals("backward"))throw new IOException("Invalid scroll direction");
-        JSONArray out=new JSONArray();String last=null;int chars=0;String reason="page_limit";
+        if(!mode.equals("accessibility")&&!mode.equals("overlap"))throw new IOException("Invalid scroll mode");
+        JSONArray out=new JSONArray();String last=null;int chars=0,scrolls=0;String reason="page_limit";
+        boolean truncated=false;
+        // Preserve partial pages on errors and pin the original package even
+        // when the caller omitted a package guard.
+        String guard=pkg;
         for(int i=0;i<pages;i++){
-            JSONObject snap=snapshot(pkg,step,deadline);
-            JSONArray ns=snap.getJSONArray("nodes");String sig=ns.toString();
-            if(sig.equals(last)){reason="unchanged";break;}
-            if(chars+snap.toString().length()>OUTPUT_LIMIT/2){reason="output_limit";break;}
-            out.put(snap);chars+=snap.toString().length();last=sig;
-            if(i+1>=pages)break;
-            long before=revision();
-            if(!scroll(pkg,step.optJSONObject("selector"),dir,deadline)){reason="end_or_scroll_rejected";break;}
-            settle(step,before,deadline,settle);
+            try{
+                JSONObject snap=snapshot(guard,step,deadline);
+                if(guard.isEmpty())guard=snap.getString("package");
+                String sig=snap.getJSONArray("nodes").toString();
+                if(sig.equals(last)){
+                    // A scroll can be accepted before the next layout arrives.
+                    // Re-read, never repeat the gesture merely because of lag.
+                    SystemClock.sleep(Math.min(180,Math.max(0,deadline-SystemClock.uptimeMillis())));
+                    snap=snapshot(guard,step,deadline);sig=snap.getJSONArray("nodes").toString();
+                    if(sig.equals(last)){reason="unchanged_after_recheck";break;}
+                }
+                if(chars+snap.toString().length()>OUTPUT_LIMIT/2){reason="output_limit";break;}
+                out.put(snap);chars+=snap.toString().length();last=sig;
+                truncated|=snap.optBoolean("truncated");
+                if(i+1>=pages)break;
+                long before=revision();
+                boolean moved=mode.equals("overlap")?overlappingScroll(guard,step.optJSONObject("selector"),dir,deadline):
+                    scroll(guard,step.optJSONObject("selector"),dir,deadline);
+                if(!moved){reason="end_or_scroll_rejected";break;}
+                scrolls++;settle(step,before,deadline,settle);
+            }catch(Exception e){
+                reason="interrupted: "+safeError(e);break;
+            }
         }
-        return new JSONObject().put("pages",out).put("stop_reason",reason).put("page_count",out.length());
+        return new JSONObject().put("pages",out).put("stop_reason",reason).put("page_count",out.length())
+            .put("scrolls",scrolls).put("scroll_mode",mode).put("truncated",truncated||!reason.equals("end_or_scroll_rejected"))
+            .put("coverage","not_verified").put("package",guard);
     }
     /**
      * Request-driven delta stream. Only the last bounded, redacted observation
@@ -325,6 +426,7 @@ public final class FastUiMain {
                 .put("node_count",current.length()).put("upsert",upsert).put("removed",removed)
                 .put("unchanged",upsert.length()==0&&removed.length()==0)
                 .put("truncated",false).put("elapsed_ms",fresh.optLong("elapsed_ms"));
+            delta.put("changed_during_read",fresh.optBoolean("changed_during_read"));
             if(delta.toString().length()<full.toString().length())answer=delta;
         }
         observation=fresh;observationId=id;observationKey=key;observedSeq=before;
@@ -365,7 +467,7 @@ public final class FastUiMain {
                         }
                         if(n==null)throw new IOException("No focused input");
                         try{
-                            if(n.isPassword()||!n.isEditable()||!n.isEnabled())throw new IOException("Field is not a normal editable field");
+                            if(!n.refresh()||!n.isVisibleToUser()||n.isPassword()||!n.isEditable()||!n.isEnabled())throw new IOException("Field is not a normal editable field");
                             Bundle b=new Bundle();b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,value);
                             if(!n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,b))throw new IOException("App rejected Unicode set_text");
                             result.put("accepted",true).put("characters",value.length());
