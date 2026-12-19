@@ -52,3 +52,6 @@ In an active user-authorized MCP session with ADB connected, open Android MCP an
 
 ### Local transport robustness (0.3.1)
 Bulk Binder I/O now uses anonymous pipes and concurrent draining rather than app-private file descriptors. The server retains the owner lease and permits the owner UID to stop the session even when Android reports PID zero for the one-way STOP transaction. The worker still rejects all non-owner command transactions. Physical-device validation is required; no guarantee of survival across adbd shutdown or OEM process reclamation.
+
+## Automatic self-ADB port discovery (0.3.2)
+The default-on automatic port toggle uses Android NSD to discover `_adb-tls-connect._tcp` and resolves advertisements for at most five seconds. It accepts only addresses assigned to this device or loopback and always connects to 127.0.0.1 with the existing pairing identity. No network port scans, remote ADB connections, automatic pairing, or security settings changes. The app saves the discovered port after authentication; background reconnect uses discovery and the previous saved port as fallback. Manual port entry remains available. Discovery may fail when Wi-Fi or wireless debugging is disabled or the OEM suppresses self-advertisements. The local Binder mode remains experimental and does not require discovery while active. Physical-device verification pending.

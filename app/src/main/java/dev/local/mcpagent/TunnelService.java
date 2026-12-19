@@ -34,9 +34,13 @@ public final class TunnelService extends Service implements Bridge {
                 try{
                     if(!s.active)throw new IOException("Session stopped");
                     s.closeFastUi();s.workerDisabled=false;s.adbVerified=false;
-                    LocalStore.prefs().edit().putInt("adb_port",port).apply();
                     s.lastAdbAttempt=SystemClock.elapsedRealtime();
-                    ok=LocalAdb.get().connectSelf(port);
+                    LocalAdb adb=LocalAdb.get();
+                    if(port==0)ok=adb.connectAuto(s);
+                    else{
+                        LocalStore.prefs().edit().putInt("adb_port",port).apply();
+                        ok=adb.connectSelf(port);
+                    }
                     s.adbVerified=ok&&LocalAdb.get().isConnected();ok=s.adbVerified;
                     message=ok?"ADB восстановлен; MCP не остановлен":"ADB не подключён. Проверь порт и сопряжение.";
                 }catch(Exception|LinkageError ex){message="ADB: "+ex.getClass().getSimpleName();}
@@ -204,9 +208,15 @@ public final class TunnelService extends Service implements Bridge {
         if(lastAdbAttempt!=0&&now-lastAdbAttempt<ADB_RETRY_MS)return false;
         lastAdbAttempt=now;
         int port=LocalStore.prefs().getInt("adb_port",0);
-        if(port<1||port>65535){main.post(this::refreshNote);return false;}
-        try{adbVerified=adb.connectSelf(port)&&adb.isConnected();}
-        finally{main.post(this::refreshNote);}
+        try{
+            if(LocalStore.prefs().getBoolean("adb_auto",true)){
+                try{adbVerified=adb.connectAuto(this)&&adb.isConnected();}
+                catch(InterruptedException e){Thread.currentThread().interrupt();throw e;}
+                catch(Exception e){adbVerified=false;}
+            }
+            if(!adbVerified&&port>0&&port<=65535)
+                adbVerified=adb.connectSelf(port)&&adb.isConnected();
+        }finally{main.post(this::refreshNote);}
         return active&&adbVerified;
     }
     private void refreshNote(){

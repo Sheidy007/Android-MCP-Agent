@@ -52,6 +52,14 @@ final class LocalAdb extends AbsAdbConnectionManager {
     @Override protected Certificate getCertificate() { return cert; }
     @Override protected String getDeviceName() { return "Android ADB MCP"; }
     boolean pairSelf(int port, String code) throws Exception { return pair("127.0.0.1", port, code); }
+    boolean connectAuto(android.content.Context context)throws Exception{
+        if(!LocalStore.prefs().getBoolean("paired",false))throw new IOException("Initial pairing required");
+        if(isConnected())return true;
+        int port=SelfAdbDiscovery.discover(context,5000);
+        // Never connect to the resolved network address, even when local.
+        // The existing paired identity authenticates the loopback connection.
+        return connectSelf(port);
+    }
     boolean connectSelf(int port) throws Exception {
         // Dispose of a stale connection even if isConnected() is already false.
         // Calls during MCP run on the service's serial command executor.

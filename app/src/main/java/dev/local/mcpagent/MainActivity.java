@@ -27,7 +27,7 @@ public final class MainActivity extends Activity {
     private LinearLayout root,advanced;
     private TextView adbState,tunnelState,headline,primary,adbButton,diagnostic,more,saved,localButton;
     private EditText tunnelId,key,port,pairPort,pin;
-    private Switch remember,input,fullAdb;
+    private Switch remember,input,fullAdb,autoAdb;
     private boolean busy=false,adbConnected=false,advancedOpen=false;
     private String localMessage="";
     private final Runnable refresh=new Runnable(){public void run(){update();main.postDelayed(this,800);}};
@@ -51,7 +51,7 @@ public final class MainActivity extends Activity {
         top.addView(mark,new LinearLayout.LayoutParams(dp(48),dp(48)));
         LinearLayout titles=vertical();LinearLayout.LayoutParams titleParams=new LinearLayout.LayoutParams(0,-2,1);titleParams.leftMargin=dp(14);
         titles.addView(text("Android MCP",25,INK,true));titles.addView(text("LOCAL DEVICE AGENT",10,MUTED,true));
-        top.addView(titles,titleParams);TextView ver=text("0.3.1",11,MUTED,true);top.addView(ver);root.addView(top);
+        top.addView(titles,titleParams);TextView ver=text("0.3.2",11,MUTED,true);top.addView(ver);root.addView(top);
         space(root,22);
 
         LinearLayout hero=panel(root,24,HIGH,20);
@@ -68,7 +68,13 @@ public final class MainActivity extends Activity {
 
         space(root,22);section(root,"Устройство");
         LinearLayout adbCard=panel(root,22,SURFACE,16);
-        fieldLabel(adbCard,"Порт подключения ADB");
+        autoAdb=toggle(adbCard,"Автоматический поиск порта ADB",LocalStore.prefs().getBoolean("adb_auto",true));
+        autoAdb.setOnCheckedChangeListener((v,checked)->{
+            LocalStore.prefs().edit().putBoolean("adb_auto",checked).apply();
+            update();
+        });
+        space(adbCard,8);
+        fieldLabel(adbCard,"Порт ADB (ручной резерв)");
         port=field(adbCard,"Например, 46199",false);
         port.setInputType(InputType.TYPE_CLASS_NUMBER);port.setFilters(new InputFilter[]{new InputFilter.LengthFilter(5)});
         port.setTypeface(Typeface.MONOSPACE);port.setTextSize(18);
@@ -79,7 +85,7 @@ public final class MainActivity extends Activity {
         space(adbCard,10);
         adbButton=action("Подключить по порту",SECONDARY,PRIMARY,()->connectAdb(false));
         adbCard.addView(adbButton,new LinearLayout.LayoutParams(-1,dp(50)));
-        space(adbCard,9);adbCard.addView(text("Порт из раздела «Беспроводная отладка». Сохраняется при подключении. Переподключение доступно при работающем MCP.",12,MUTED,false));
+        space(adbCard,9);adbCard.addView(text("При включённом автопоиске порт определяется через mDNS. Если поиск недоступен, отключи автопоиск и введи порт вручную. Первичное сопряжение остаётся ручным.",12,MUTED,false));
 
         space(adbCard,10);
         localButton=action("Активировать локальный shell",SECONDARY,PRIMARY,this::activateLocal);
@@ -151,7 +157,12 @@ public final class MainActivity extends Activity {
         tunnelState.setTextColor(TunnelService.ready?GREEN:MUTED);
         primary.setText(TunnelService.running?"Остановить MCP":busy?"Подключение…":"Подключить MCP");
         primary.setEnabled(!busy);adbButton.setEnabled(!busy);
-        adbButton.setText(TunnelService.running?"Переподключить ADB":"Подключить по порту");
+        boolean automatic=autoAdb.isChecked();
+        adbButton.setText(automatic?"Найти и подключить ADB":TunnelService.running?"Переподключить ADB":"Подключить по порту");
+        if(!busy&&adbConnected&&automatic){
+            int current=LocalStore.prefs().getInt("adb_port",0);
+            if(current>0&&!port.hasFocus()&&!port.getText().toString().equals(Integer.toString(current)))port.setText(Integer.toString(current));
+        }
         localButton.setEnabled(!busy&&TunnelService.running&&adbConnected&&!local);
         localButton.setText(local?"Локальный shell активен":"Активировать локальный shell");
         diagnostic.setText("ADB: "+(adbConnected?"подключён":"не подключён")+"\nLocal IPC: "+(local?"активен":"не активен")+"\nMCP: "+TunnelService.status+(localMessage.isEmpty()?"":"\n"+localMessage));
@@ -199,18 +210,18 @@ public final class MainActivity extends Activity {
     }
     private void connectAdb(boolean thenStart){
         if(busy)return;
-        final int p;try{p=parsePort(port);}catch(Exception e){toast("Введи порт ADB от 1 до 65535");return;}
-        busy=true;localMessage="Подключение к 127.0.0.1:"+p;update();
+        final int p;try{p=autoAdb.isChecked()?0:parsePort(port);}catch(Exception e){toast("Введи порт ADB от 1 до 65535");return;}
+        busy=true;localMessage=p==0?"Поиск локального ADB через mDNS…":"Подключение к 127.0.0.1:"+p;update();
         if(TunnelService.running){
             if(!TunnelService.reconnectLocally(p,(ok,msg)->{
                 if(isDestroyed())return;busy=false;adbConnected=ok;localMessage=msg;update();
             })){busy=false;localMessage="Сервис MCP остановлен. Повтори подключение.";update();}
             return;
         }
-        LocalStore.prefs().edit().putInt("adb_port",p).apply();
+        if(p>0)LocalStore.prefs().edit().putInt("adb_port",p).apply();
         io.execute(()->{
             boolean ok=false;String msg;
-            try{ok=LocalAdb.get().connectSelf(p);msg=ok?"ADB подключён":"ADB не подключён. Проверь порт и сопряжение.";}
+            try{LocalAdb adb=LocalAdb.get();ok=p==0?adb.connectAuto(this):adb.connectSelf(p);msg=ok?"ADB подключён":"ADB не подключён. Проверь порт и сопряжение.";}
             catch(Exception|LinkageError e){msg="ADB: "+e.getClass().getSimpleName()+". Проверь порт и сопряжение.";}
             final boolean success=ok;final String result=msg;
             runOnUiThread(()->{if(isDestroyed())return;busy=false;adbConnected=success;localMessage=result;update();if(success&&thenStart)startTunnel();});
