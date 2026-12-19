@@ -38,6 +38,7 @@ public final class LocalShellMain {
                     Bundle attached=deliver(args[0],worker,uid/100000);
                     if(attached==null||attached.getInt("uid")!=uid||attached.getInt("pid")!=pid)throw new SecurityException("Wrong owner");
                     IBinder lease=attached.getBinder("lease");if(lease==null)throw new SecurityException("No owner lease");
+                    worker.ownerLease=lease;
                     lease.linkToDeath(LocalShellMain::stop,0);worker.authorized.countDown();
                 }catch(Throwable e){stop();}
             },"Local-shell-attach");
@@ -87,13 +88,18 @@ public final class LocalShellMain {
         private final int ownerUid,ownerPid;
         private final boolean input,shell;
         private final CountDownLatch authorized=new CountDownLatch(1);
+        private volatile IBinder ownerLease;
         private final Object serial=new Object();
         private FastUiMain engine;
         private HandlerThread uiThread;
         Worker(int uid,int pid,boolean input,boolean shell){ownerUid=uid;ownerPid=pid;this.input=input;this.shell=shell;}
         @Override protected boolean onTransact(int code,Parcel data,Parcel reply,int flags)throws RemoteException{
             if(code!=LocalShellClient.CALL&&code!=LocalShellClient.STOP)return super.onTransact(code,data,reply,flags);
-            if(Binder.getCallingUid()!=ownerUid||Binder.getCallingPid()!=ownerPid)
+            int callerPid=Binder.getCallingPid();
+            // For a one-way Binder STOP, Android may report caller PID 0.
+            // The same unique owner UID may always revoke its own worker.
+            if(Binder.getCallingUid()!=ownerUid||
+                (callerPid!=ownerPid&&!(code==LocalShellClient.STOP&&callerPid==0)))
                 throw new SecurityException("Not the session owner");
             data.enforceInterface(LocalShellClient.DESCRIPTOR);
             if(code==LocalShellClient.STOP){stop();return true;}

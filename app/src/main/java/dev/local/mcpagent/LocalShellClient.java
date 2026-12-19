@@ -6,8 +6,7 @@ import org.json.JSONObject;
 import java.io.*;
 import java.security.SecureRandom;
 import java.nio.charset.StandardCharsets;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.*;
 
 /**
  * Session-scoped local Binder transport. Only a local UI activation may
@@ -73,27 +72,57 @@ final class LocalShellClient implements Closeable {
     }
     boolean isAlive(){IBinder b=remote;return !closed&&b!=null&&b.isBinderAlive();}
     private File temp()throws IOException{return File.createTempFile("local-ipc-",".tmp",context.getCacheDir());}
-    private static byte[] readBounded(File f,int max)throws IOException{
-        if(f.length()>max)throw new IOException("Local response exceeds limit");
-        try(InputStream in=new FileInputStream(f);ByteArrayOutputStream out=new ByteArrayOutputStream()){
+    private static byte[] readBounded(InputStream source,int max)throws IOException{
+        try(InputStream in=source;ByteArrayOutputStream out=new ByteArrayOutputStream()){
             byte[] buf=new byte[8192];for(int n;(n=in.read(buf))!=-1;){
                 if(out.size()+n>max)throw new IOException("Local response exceeds limit");out.write(buf,0,n);
             }return out.toByteArray();
         }
     }
+    private static void closeFd(ParcelFileDescriptor p){
+        if(p!=null)try{p.close();}catch(IOException ignored){}
+    }
     private byte[] invoke(JSONObject req,File source,int max)throws Exception{
         IBinder b=remote;if(!isAlive()||b==null)throw new IOException("Local shell is not active");
-        File target=temp();
+        ParcelFileDescriptor[] response=ParcelFileDescriptor.createPipe();
+        ParcelFileDescriptor[] upload=null;
+        ExecutorService io=Executors.newFixedThreadPool(2);
         Parcel data=Parcel.obtain(),reply=Parcel.obtain();
-        try(ParcelFileDescriptor out=ParcelFileDescriptor.open(target,ParcelFileDescriptor.MODE_WRITE_ONLY|ParcelFileDescriptor.MODE_TRUNCATE);
-            ParcelFileDescriptor in=source==null?null:ParcelFileDescriptor.open(source,ParcelFileDescriptor.MODE_READ_ONLY)){
+        try{
+            // Both ends are anonymous pipes, not app-private inode handles.
+            // Drain concurrently, so Binder never blocks on the pipe capacity.
+            Future<byte[]> read=io.submit(()->readBounded(new ParcelFileDescriptor.AutoCloseInputStream(response[0]),max));
+            Future<?> write=null;
+            if(source!=null){
+                upload=ParcelFileDescriptor.createPipe();
+                final ParcelFileDescriptor send=upload[1];
+                write=io.submit(()->{
+                    try(InputStream in=new FileInputStream(source);OutputStream out=new ParcelFileDescriptor.AutoCloseOutputStream(send)){
+                        byte[] buf=new byte[65536];long count=0;
+                        for(int n;(n=in.read(buf))!=-1;){
+                            if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
+                            count+=n;if(count>256L*1024*1024)throw new IOException("File too large");out.write(buf,0,n);
+                        }
+                    }return null;
+                });
+            }
             data.writeInterfaceToken(DESCRIPTOR);data.writeString(req.toString());
-            data.writeInt(in==null?0:1);if(in!=null)in.writeToParcel(data,0);
-            out.writeToParcel(data,0);
+            data.writeInt(upload==null?0:1);if(upload!=null)upload[0].writeToParcel(data,0);
+            response[1].writeToParcel(data,0);
             if(!b.transact(CALL,data,reply,0))throw new IOException("Local IPC transaction rejected");
+            // Release the client's copies of the worker endpoints and Parcel FDs
+            // before waiting for EOF on the reader.
+            data.recycle();data=null;
+            closeFd(response[1]);if(upload!=null)closeFd(upload[0]);
             reply.readException();String err=reply.readString();if(err!=null&&!err.isEmpty())throw new IOException(err);
-            return readBounded(target,max);
-        }finally{data.recycle();reply.recycle();target.delete();}
+            if(write!=null)write.get(5,TimeUnit.SECONDS);
+            return read.get(5,TimeUnit.SECONDS);
+        }finally{
+            if(data!=null)data.recycle();reply.recycle();
+            closeFd(response[0]);closeFd(response[1]);
+            if(upload!=null){closeFd(upload[0]);closeFd(upload[1]);}
+            io.shutdownNow();
+        }
     }
     JSONObject ui(JSONObject req)throws Exception{
         byte[] raw=invoke(new JSONObject().put("op","ui").put("request",req),null,3*1024*1024);
