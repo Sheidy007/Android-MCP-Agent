@@ -29,9 +29,9 @@ public final class TunnelService extends Service implements Bridge {
     private volatile boolean active=false, allowInput=false, allowShell=false;
     private volatile Session session;
     private volatile FastUiClient fastUi;
-    // app_process exited 137 and disconnected ADB on the tested Xiaomi.
-    // Do not repeatedly launch a failing worker or change OEM protections.
-    private volatile boolean workerDisabled=Build.MANUFACTURER.equalsIgnoreCase("Xiaomi")&&Build.MODEL.equals("23078PND5G");
+    // The main-looper initialization fix applies to all devices.
+    // Retain a read-only startup probe and disable only after actual failure.
+    private volatile boolean workerDisabled=false;
     private boolean workerReady=false;
     private final Handler main=new Handler(Looper.getMainLooper());
     private final ScheduledExecutorService commands=Executors.newSingleThreadScheduledExecutor();
@@ -339,7 +339,8 @@ public final class TunnelService extends Service implements Bridge {
                 try{
                     JSONObject probe=new JSONObject().put("read_only",true).put("max_ms",3000)
                         .put("steps",new JSONArray().put(new JSONObject().put("op","snapshot").put("max_nodes",1)));
-                    if(!c.request(probe).optBoolean("ok"))throw new IOException("Fast UI probe rejected");
+                    JSONObject result=c.request(probe);
+                    if(!result.optBoolean("ok"))throw new IOException("Fast UI probe rejected: "+result.optString("error","unknown"));
                     workerReady=true;
                 }catch(Exception ex){
                     workerDisabled=true;closeFastUi();

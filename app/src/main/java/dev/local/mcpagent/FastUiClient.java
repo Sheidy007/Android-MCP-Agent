@@ -54,7 +54,7 @@ final class FastUiClient implements Closeable {
                 int id=h[0]&255,n=ByteBuffer.wrap(h,1,4).order(ByteOrder.LITTLE_ENDIAN).getInt();
                 if(n<0||n>4*1024*1024)throw new IOException("Invalid shell packet");
                 byte[] p=new byte[n];input.readFully(p);
-                if(id==3)throw new IOException("Fast UI worker exited");
+                if(id==3)throw new IOException("Fast UI worker exited (code "+(p.length==1?(p[0]&255):"unknown")+")");
                 if(id!=1)continue;
                 packet=p;cursor=0;
             }

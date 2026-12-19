@@ -27,6 +27,23 @@ public final class FastUiMain {
     private final UiAutomation ui;
     private FastUiMain(UiAutomation ui){this.ui=ui;}
     public static void main(String[] args){
+        // app_process does not initialize the application main Looper.
+        // Android 15 AccessibilityInteractionClient constructs a Handler
+        // using Looper.getMainLooper() even on the UiAutomation callback thread.
+        // Without this initialization the callback dies with NPE (exit 137).
+        try{
+            if(Looper.getMainLooper()==null)Looper.prepareMainLooper();
+            Thread commandThread=new Thread(()->serve(),"MCP-UI-Commands");
+            commandThread.start();
+            // Keep the real main looper dispatching while shell stdin blocks
+            // on the separate command thread. The worker exits on EOF.
+            Looper.loop();
+        }catch(Throwable e){
+            try{emit(error("UI main looper: "+safeError(e)));}catch(Exception ignored){}
+            System.exit(1);
+        }
+    }
+    private static void serve(){
         HandlerThread thread=new HandlerThread("MCP-UI");thread.start();
         UiAutomation ui=null;
         try {
