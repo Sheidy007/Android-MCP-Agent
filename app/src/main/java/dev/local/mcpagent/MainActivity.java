@@ -25,7 +25,7 @@ public final class MainActivity extends Activity {
     private static final ExecutorService io=Executors.newSingleThreadExecutor();
     private final Handler main=new Handler(Looper.getMainLooper());
     private LinearLayout root,advanced;
-    private TextView adbState,tunnelState,headline,primary,adbButton,diagnostic,more,saved;
+    private TextView adbState,tunnelState,headline,primary,adbButton,diagnostic,more,saved,localButton;
     private EditText tunnelId,key,port,pairPort,pin;
     private Switch remember,input,fullAdb;
     private boolean busy=false,adbConnected=false,advancedOpen=false;
@@ -51,7 +51,7 @@ public final class MainActivity extends Activity {
         top.addView(mark,new LinearLayout.LayoutParams(dp(48),dp(48)));
         LinearLayout titles=vertical();LinearLayout.LayoutParams titleParams=new LinearLayout.LayoutParams(0,-2,1);titleParams.leftMargin=dp(14);
         titles.addView(text("Android MCP",25,INK,true));titles.addView(text("LOCAL DEVICE AGENT",10,MUTED,true));
-        top.addView(titles,titleParams);TextView ver=text("0.2.9",11,MUTED,true);top.addView(ver);root.addView(top);
+        top.addView(titles,titleParams);TextView ver=text("0.3.0",11,MUTED,true);top.addView(ver);root.addView(top);
         space(root,22);
 
         LinearLayout hero=panel(root,24,HIGH,20);
@@ -81,6 +81,10 @@ public final class MainActivity extends Activity {
         adbCard.addView(adbButton,new LinearLayout.LayoutParams(-1,dp(50)));
         space(adbCard,9);adbCard.addView(text("Порт из раздела «Беспроводная отладка». Сохраняется при подключении. Переподключение доступно при работающем MCP.",12,MUTED,false));
 
+        space(adbCard,10);
+        localButton=action("Активировать локальный shell",SECONDARY,PRIMARY,this::activateLocal);
+        adbCard.addView(localButton,new LinearLayout.LayoutParams(-1,dp(50)));
+        space(adbCard,8);adbCard.addView(text("Эксперимент: после активации управление через Binder может работать без Wi-Fi. Только в активной MCP-сессии. STOP прекращает локальный доступ.",12,MUTED,false));
         space(root,22);section(root,"OpenAI");
         LinearLayout config=panel(root,22,SURFACE,16);
         fieldLabel(config,"Tunnel ID");tunnelId=field(config,"tunnel_…",false);tunnelId.setText(LocalStore.get("tunnel_id",""));
@@ -138,7 +142,8 @@ public final class MainActivity extends Activity {
     @Override protected void onStop(){main.removeCallbacks(refresh);super.onStop();}
     private void update(){
         if(!busy){try{adbConnected=LocalAdb.get().isConnected();}catch(Exception|LinkageError e){adbConnected=false;}}
-        boolean online=TunnelService.ready&&adbConnected;
+        boolean local=TunnelService.localReady();
+        boolean online=TunnelService.ready&&(adbConnected||local);
         headline.setText(online?"В сети":TunnelService.running?"Подключение…":adbConnected?"ADB готов":"Не подключено");
         headline.setTextColor(online?GREEN:INK);
         adbState.setText(adbConnected?"●  Подключён":busy?"●  Подключение":"○  Нет связи");adbState.setTextColor(adbConnected?GREEN:MUTED);
@@ -147,7 +152,20 @@ public final class MainActivity extends Activity {
         primary.setText(TunnelService.running?"Остановить MCP":busy?"Подключение…":"Подключить MCP");
         primary.setEnabled(!busy);adbButton.setEnabled(!busy);
         adbButton.setText(TunnelService.running?"Переподключить ADB":"Подключить по порту");
-        diagnostic.setText("ADB: "+(adbConnected?"подключён":"не подключён")+"\nMCP: "+TunnelService.status+(localMessage.isEmpty()?"":"\n"+localMessage));
+        localButton.setEnabled(!busy&&TunnelService.running&&adbConnected&&!local);
+        localButton.setText(local?"Локальный shell активен":"Активировать локальный shell");
+        diagnostic.setText("ADB: "+(adbConnected?"подключён":"не подключён")+"\nLocal IPC: "+(local?"активен":"не активен")+"\nMCP: "+TunnelService.status+(localMessage.isEmpty()?"":"\n"+localMessage));
+    }
+    private void activateLocal(){
+        if(busy||!TunnelService.running||!adbConnected)return;
+        new AlertDialog.Builder(this).setTitle("Локальный shell")
+            .setMessage("Активировать локальное управление с текущими разрешениями MCP? Оно может сохраниться после отключения Wi-Fi. STOP завершит сервис. После завершения процесса требуется новая активация.")
+            .setNegativeButton("Отмена",null).setPositiveButton("Активировать",(dialog,which)->{
+                busy=true;localMessage="Активация локального shell…";update();
+                if(!TunnelService.activateLocal((ok,msg)->{
+                    if(isDestroyed())return;busy=false;localMessage=msg;update();
+                })){busy=false;localMessage="MCP не активен";update();}
+            }).show();
     }
     private boolean notifications(){
         if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED){

@@ -33,7 +33,7 @@ public final class FastUiMain {
     private JSONObject observation;
     private String observationKey="",observationId="";
     private long observedSeq=-1;
-    private FastUiMain(UiAutomation ui){
+    FastUiMain(UiAutomation ui){
         this.ui=ui;
         ui.setOnAccessibilityEventListener(event->{
             int type=event.getEventType();
@@ -89,12 +89,7 @@ public final class FastUiMain {
         HandlerThread thread=new HandlerThread("MCP-UI");thread.start();
         UiAutomation ui=null;
         try {
-            Class<?> connectionType=Class.forName("android.app.IUiAutomationConnection");
-            Object connection=Class.forName("android.app.UiAutomationConnection").getDeclaredConstructor().newInstance();
-            ui=(UiAutomation)UiAutomation.class.getConstructor(Looper.class,connectionType).newInstance(thread.getLooper(),connection);
-            UiAutomation.class.getMethod("connect",int.class).invoke(ui,UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
-            AccessibilityServiceInfo info=ui.getServiceInfo();
-            if(info!=null){info.flags|=AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;ui.setServiceInfo(info);}
+            ui=connectAutomation(thread.getLooper());
             FastUiMain engine=new FastUiMain(ui);
             emit(new JSONObject().put("ok",true).put("engine","persistent_uiautomation").put("protocol",1));
             BufferedReader in=new BufferedReader(new InputStreamReader(System.in,StandardCharsets.UTF_8));
@@ -112,6 +107,15 @@ public final class FastUiMain {
             thread.quitSafely();
         }
         System.exit(0);
+    }
+    static UiAutomation connectAutomation(Looper looper)throws Exception{
+        Class<?> connectionType=Class.forName("android.app.IUiAutomationConnection");
+        Object connection=Class.forName("android.app.UiAutomationConnection").getDeclaredConstructor().newInstance();
+        UiAutomation ui=(UiAutomation)UiAutomation.class.getConstructor(Looper.class,connectionType).newInstance(looper,connection);
+        UiAutomation.class.getMethod("connect",int.class).invoke(ui,UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
+        AccessibilityServiceInfo info=ui.getServiceInfo();
+        if(info!=null){info.flags|=AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;ui.setServiceInfo(info);}
+        return ui;
     }
     private static void emit(JSONObject o){System.out.println(PREFIX+o.toString());System.out.flush();}
     private static JSONObject error(String message){try{return new JSONObject().put("ok",false).put("error",message);}catch(Exception e){return new JSONObject();}}
@@ -326,7 +330,7 @@ public final class FastUiMain {
         observation=fresh;observationId=id;observationKey=key;observedSeq=before;
         return answer;
     }
-    private JSONObject run(JSONObject req)throws Exception{
+    JSONObject run(JSONObject req)throws Exception{
         long start=SystemClock.uptimeMillis(),deadline=start+bounded(req,"max_ms",45000,1000,80000);
         String pkg=req.optString("package","");
         JSONArray steps=req.optJSONArray("steps");

@@ -18,29 +18,33 @@ final class AdbOperations {
     private static final int MAX_OUTPUT=256*1024, MAX_INLINE=1024*1024, MAX_DOWNLOAD=256*1024*1024;
     private final Context context;
     private final LocalAdb adb;
-    AdbOperations(Context context,LocalAdb adb){this.context=context;this.adb=adb;}
+    private final LocalShellClient local;
+    AdbOperations(Context context,LocalAdb adb){this(context,adb,null);}
+    AdbOperations(Context context,LocalAdb adb,LocalShellClient local){this.context=context;this.adb=adb;this.local=local;}
     static final class Result {
         int exit=-1;
         boolean truncated;
         String stdout="",stderr="";
         JSONObject json()throws Exception{return new JSONObject().put("exit_code",exit).put("stdout",stdout).put("stderr",stderr).put("truncated",truncated);}
     }
-    private static final class RawResult{
+    static final class RawResult{
         int exit=-1;boolean truncated;byte[] stdout,stderr;
     }
-    Result shell(String command)throws Exception{
-        RawResult raw=runRaw(command,MAX_OUTPUT);
+    Result shell(String command)throws Exception{return shell(command,30,true);}
+    Result shell(String command,int timeout,boolean privileged)throws Exception{
+        RawResult raw=runRaw(command,MAX_OUTPUT,timeout,privileged);
         Result result=new Result();result.exit=raw.exit;result.truncated=raw.truncated;
         result.stdout=new String(raw.stdout,StandardCharsets.UTF_8);result.stderr=new String(raw.stderr,StandardCharsets.UTF_8);return result;
     }
     byte[] capturePng()throws Exception{
-        RawResult raw=runRaw("screencap -p",32*1024*1024);
+        RawResult raw=runRaw("screencap -p",32*1024*1024,20,false);
         if(raw.exit!=0||raw.truncated||raw.stdout.length==0)throw new IOException("screencap failed");
         return raw.stdout;
     }
-    private RawResult runRaw(String command,int maxOutput)throws Exception{
+    private RawResult runRaw(String command,int maxOutput,int timeout,boolean privileged)throws Exception{
         byte[] utf=command.getBytes(StandardCharsets.UTF_8);
         if(utf.length==0||utf.length>8192||command.indexOf('\0')>=0)throw new IOException("Command must contain 1–8192 UTF-8 bytes");
+        if(local!=null)return local.shell(command,maxOutput,timeout,privileged);
         // ASCII destination avoids LibADB's character-vs-byte allocation problem.
         String encoded=Base64.encodeToString(utf,Base64.NO_WRAP);
         String destination="shell,v2,raw:sh -c \"$(printf %s "+encoded+" | base64 -d)\"";
@@ -96,6 +100,10 @@ final class AdbOperations {
     JSONObject pull(String remote)throws Exception{
         remote=path(remote);
         ByteArrayOutputStream out=new ByteArrayOutputStream();
+        if(local!=null){
+            byte[] b=local.pull(remote);
+            return new JSONObject().put("path",remote).put("bytes",b.length).put("sha256",hex(MessageDigest.getInstance("SHA-256").digest(b))).put("data_base64",Base64.encodeToString(b,Base64.NO_WRAP));
+        }
         try(AdbStream s=adb.service("sync:");DataInputStream in=new DataInputStream(s.openInputStream())){
             sendPacket(s,"RECV",remote.getBytes(StandardCharsets.UTF_8));
             for(;;){
@@ -130,7 +138,7 @@ final class AdbOperations {
                     sendFile(remote,in);
                 }finally{tmp.delete();}
             }
-            return shell("pm install -r "+quote(remote));
+            return shell("pm install -r "+quote(remote),90,true);
         }finally{if(url)try{shell("rm -f "+quote(remote));}catch(Exception ignored){}}
     }
     private File download(String address,String checksum)throws Exception{
@@ -140,7 +148,7 @@ final class AdbOperations {
         File tmp=File.createTempFile("mcp-transfer-",".apk",context.getCacheDir());
         HttpsURLConnection c=(HttpsURLConnection)u.openConnection();
         c.setConnectTimeout(12000);c.setReadTimeout(20000);c.setInstanceFollowRedirects(true);
-        c.setRequestProperty("User-Agent","Android-MCP-Agent/0.2.9");
+        c.setRequestProperty("User-Agent","Android-MCP-Agent/0.3.0");
         boolean ok=false;
         try{
             int code=c.getResponseCode();if(code!=200)throw new IOException("Download HTTP "+code);
@@ -159,6 +167,7 @@ final class AdbOperations {
         }finally{c.disconnect();if(!ok)tmp.delete();}
     }
     private void sendFile(String remote,InputStream source)throws Exception{
+        if(local!=null){local.push(remote,source);return;}
         try(AdbStream s=adb.service("sync:");DataInputStream in=new DataInputStream(s.openInputStream())){
             sendPacket(s,"SEND",(remote+",33188").getBytes(StandardCharsets.UTF_8)); // S_IFREG | 0644
             int chunk=Math.min(32768,adb.maxData()-8);
