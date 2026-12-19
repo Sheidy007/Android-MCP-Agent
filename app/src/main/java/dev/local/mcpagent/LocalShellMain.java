@@ -40,7 +40,7 @@ public final class LocalShellMain {
                     IBinder lease=attached.getBinder("lease");if(lease==null)throw new SecurityException("No owner lease");
                     worker.ownerLease=lease;
                     lease.linkToDeath(LocalShellMain::stop,0);worker.authorized.countDown();
-                }catch(Throwable e){stop();}
+                }catch(Throwable e){Throwable cause=e instanceof InvocationTargetException&&e.getCause()!=null?e.getCause():e;android.util.Log.e("AndroidMCP-local","Binder attach failed: "+cause.getClass().getName());stop();}
             },"Local-shell-attach");
             starter.start();
             Thread timeout=new Thread(()->{

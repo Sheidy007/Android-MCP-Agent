@@ -59,7 +59,7 @@ final class LocalShellClient implements Closeable {
                 " /system/bin/app_process /system/bin --nice-name=AndroidMCP-local dev.local.mcpagent.LocalShellMain "+
                 c.nonce+" "+android.os.Process.myUid()+" "+android.os.Process.myPid()+" "+(input?1:0)+" "+(shell?1:0)+
                 " </dev/null >/dev/null 2>&1 &";
-            try{new AdbOperations(context,adb).shell(cmd);}catch(IOException ignored){
+            try{AdbOperations.Result launch=new AdbOperations(context,adb).shell(cmd);if(launch.exit!=0)android.util.Log.w("AndroidMCP-local","Shell launch exit "+launch.exit);}catch(IOException ignored){
                 // EOF does not prove that the launch failed. The handshake is authoritative.
             }
             if(!c.attached.await(12,TimeUnit.SECONDS)||!c.isAlive())throw new IOException("Local shell did not attach");

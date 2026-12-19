@@ -33,6 +33,11 @@ final class LocalAdb extends AbsAdbConnectionManager {
         if (instance == null) instance = new LocalAdb();
         return instance;
     }
+    static void disconnectExisting(){
+        LocalAdb c;
+        synchronized(LocalAdb.class){c=instance;}
+        if(c!=null)new Thread(()->{try{c.disconnect();}catch(Exception ignored){}},"ADB-stop").start();
+    }
     private LocalAdb() throws Exception {
         setApi(Build.VERSION.SDK_INT);
         setHostAddress("127.0.0.1");
