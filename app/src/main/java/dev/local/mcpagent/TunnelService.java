@@ -32,6 +32,9 @@ public final class TunnelService extends Service implements Bridge {
     static volatile boolean localStarting=false;
     static volatile String localStatus="не активирован";
     private volatile boolean manageAdb=false;
+    // Only enabled by Connect all or an explicit local activation in this
+    // running foreground session. Never persisted, never enabled by MCP-only.
+    private final ShellRecovery localRecovery=new ShellRecovery();
     private static volatile TunnelService instance;
     static boolean reconnectLocally(int port,java.util.function.BiConsumer<Boolean,String> callback){
         TunnelService s=instance;
@@ -64,42 +67,88 @@ public final class TunnelService extends Service implements Bridge {
     }
     static boolean activateLocal(java.util.function.BiConsumer<Boolean,String> callback){
         TunnelService s=instance;
-        if(s==null||!s.active||localStarting)return false;
-        localStarting=true;localStatus="Активация shell";
+        if(s==null)return false;
+        synchronized(s){
+            if(!s.active||localStarting)return false;
+            s.localRecovery.enable();
+            localStarting=true;localStatus="Активация shell";
+        }
         try{
             s.commands.execute(()->{
-                boolean ok=s.startLocalNow();
+                boolean ok=s.startLocalNow(true);
                 final String result=localStatus;
                 s.main.post(()->{s.refreshNote();callback.accept(ok,result);});
             });
             return true;
-        }catch(RejectedExecutionException e){localStarting=false;localStatus="сессия остановлена";return false;}
+        }catch(RejectedExecutionException e){s.localRecovery.disable();localStarting=false;localStatus="сессия остановлена";return false;}
     }
-    private boolean startLocalNow(){
+    private boolean startLocalNow(boolean manual){
         try{
-            if(!active)throw new IOException("сессия остановлена");
-            if(localAlive()){localStatus="активен";return true;}
+            if(!active||!localRecovery.enabled())throw new IOException("сессия остановлена");
+            if(localAlive()){localRecovery.succeeded();localStatus="активен";return true;}
             manageAdb=true;
             LocalAdb adb=LocalAdb.get();
             localStatus="Подключение ADB";
-            if(!adb.isConnected())lastAdbAttempt=0;
+            if(manual&&!adb.isConnected())lastAdbAttempt=0;
             if(!ensureAdb(adb))throw new IOException("ADB не подключён: проверь беспроводную отладку или ручной порт");
-            localStatus="Активация локального shell";
+            if(!active||!localRecovery.enabled())throw new IOException("сессия остановлена");
+            localStatus=manual?"Активация локального shell":"Восстановление локального shell";
             closeFastUi();closeLocal();
             LocalShellClient c=LocalShellClient.start(this,adb,allowInput,allowShell);
-            if(!active){c.close();throw new IOException("сессия остановлена");}
-            localShell=c;localStatus="активен";return true;
+            synchronized(this){
+                // STOP and publication of the new worker are mutually exclusive.
+                if(!active||!localRecovery.enabled()){c.close();throw new IOException("сессия остановлена");}
+                localShell=c;localRecovery.succeeded();localStatus="активен";
+            }
+            return true;
         }catch(Exception|LinkageError e){
             String msg=e.getMessage();
-            localStatus=e.getClass().getSimpleName()+(msg!=null?": "+msg.substring(0,Math.min(180,msg.length())):"");
+            synchronized(this){
+                if(active&&localRecovery.enabled()){
+                    localRecovery.failed(SystemClock.elapsedRealtime());
+                    localStatus="Автовосстановление: "+e.getClass().getSimpleName()+
+                        (msg!=null?": "+msg.substring(0,Math.min(140,msg.length())):"");
+                }
+            }
             return false;
         }finally{
             localStarting=false;
             main.post(this::refreshNote);
         }
     }
-    private boolean localAlive(){LocalShellClient c=localShell;boolean alive=c!=null&&c.isAlive();if(c!=null&&!alive&&"активен".equals(localStatus))localStatus="процесс завершён — активируй повторно";return alive;}
-    private void closeLocal(){LocalShellClient c=localShell;localShell=null;if(c!=null)c.close();}
+    private synchronized boolean localAlive(){
+        LocalShellClient c=localShell;boolean alive=c!=null&&c.isAlive();
+        if(active&&c!=null&&!alive&&"активен".equals(localStatus))
+            localStatus=localRecovery.enabled()?"Ожидание автовосстановления":"процесс завершён";
+        return alive;
+    }
+    private synchronized void closeLocal(){LocalShellClient c=localShell;localShell=null;if(c!=null)c.close();}
+    private synchronized void closeLocalIfSame(LocalShellClient expected){
+        if(expected!=null&&localShell==expected){
+            closeLocal();
+            if(active&&localRecovery.enabled())localStatus="Ожидание автовосстановления";
+        }
+    }
+    // This watchdog runs on the same serial executor as commands. It only
+    // establishes a new transport; it never resubmits a user/tool operation.
+    private void maintainLocalTransport(){
+        if(!active||localStarting||localAlive())return;
+        final boolean recover;
+        synchronized(this){
+            if(!active||localStarting||localAlive())return;
+            recover=localRecovery.enabled();
+            if(recover){
+                if(!localRecovery.due(SystemClock.elapsedRealtime()))return;
+                localStarting=true;
+                localStatus="Восстановление локального shell";
+            }
+        }
+        if(recover){
+            startLocalNow(false);
+        }else if(manageAdb){
+            try{ensureAdb(LocalAdb.get());}catch(Exception|LinkageError ignored){}
+        }
+    }
     private AdbOperations operations(LocalAdb adb){return new AdbOperations(this,adb,localAlive()?localShell:null);}
     private volatile String lastDiagnostic="";
     private volatile boolean adbVerified=false;
@@ -180,17 +229,15 @@ public final class TunnelService extends Service implements Bridge {
             .putBoolean("resume_input",sticky&&allowInput).putBoolean("resume_shell",sticky&&allowShell).putBoolean("resume_adb",sticky&&manageAdb).commit();
         lastDiagnostic="";adbVerified=false;ready=false;
         active=true;running=true;status=restore?"Восстановление сессии":"Подключение";
+        if(startAll)localRecovery.enable();else localRecovery.disable();
         localStarting=startAll;localStatus=startAll?"Подключение ADB":restore?"требуется ручная активация":"не запущен (только MCP)";
         startForeground(ID,note(status));
         try{
             wakeLock=getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"AndroidMCP:ActiveSession");
             wakeLock.setReferenceCounted(false);wakeLock.acquire();
         }catch(RuntimeException e){end("Не удалось удерживать активную сессию");return START_NOT_STICKY;}
-        if(startAll)commands.execute(()->startLocalNow());
-        commands.scheduleWithFixedDelay(()->{
-            if(!active||!manageAdb||localAlive()||localStarting)return;
-            try{ensureAdb(LocalAdb.get());}catch(Exception|LinkageError ignored){}
-        },0,15,TimeUnit.SECONDS);
+        if(startAll)commands.execute(()->startLocalNow(true));
+        commands.scheduleWithFixedDelay(this::maintainLocalTransport,0,2,TimeUnit.SECONDS);
         final String tunnelId=id,runtimeKey=key;
         tunnel.execute(()->runTunnel(tunnelId,runtimeKey));
         return sticky?START_STICKY:START_NOT_STICKY;
@@ -253,7 +300,7 @@ public final class TunnelService extends Service implements Bridge {
     }
     private void refreshNote(){
         if(!active)return;
-        String message=status+(localAlive()?"; локальный shell":adbVerified?"":"; ADB: проверь сохранённый порт");
+        String message=status+(localAlive()?"; локальный shell":localRecovery.enabled()?"; shell: восстановление":adbVerified?"":"; ADB: проверь сохранённый порт");
         getSystemService(NotificationManager.class).notify(ID,note(message));
     }
     private void clearResume(){
@@ -264,15 +311,22 @@ public final class TunnelService extends Service implements Bridge {
         if(w!=null&&w.isHeld())try{w.release();}catch(RuntimeException ignored){}
     }
     private void end(String why){
+        synchronized(this){
+            active=false;localRecovery.disable();closeLocal();
+            status=why;running=false;ready=false;adbVerified=false;localStarting=false;localStatus="остановлен";
+        }
         clearResume();
-        status=why;active=false;running=false;ready=false;adbVerified=false;localStarting=false;localStatus="остановлен";
         Session s=session;if(s!=null)s.stop();
         closeLocal();closeFastUi();releaseWakeLock();
         stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();
     }
     @Override public void onDestroy(){
         if(instance==this)instance=null;
-        active=false;running=false;ready=false;adbVerified=false;localStarting=false;localStatus="остановлен";main.removeCallbacksAndMessages(null);
+        synchronized(this){
+            active=false;localRecovery.disable();closeLocal();
+            running=false;ready=false;adbVerified=false;localStarting=false;localStatus="остановлен";
+        }
+        main.removeCallbacksAndMessages(null);
         Session s=session;if(s!=null)s.stop();
         closeLocal();closeFastUi();commands.shutdownNow();tunnel.shutdownNow();releaseWakeLock();
         super.onDestroy();
@@ -312,16 +366,25 @@ public final class TunnelService extends Service implements Bridge {
     @Override public String call(String name,String args){
         if(!active)return fail("Session stopped");
         Future<String> f;
-        try {f=commands.submit(()->execute(name,new JSONObject(args)));}
+        // Record the worker at dispatch, not at queue submission or timeout.
+        // A queued call must not kill another call's worker or a new activation.
+        java.util.concurrent.atomic.AtomicReference<LocalShellClient> dispatchedLocal=new java.util.concurrent.atomic.AtomicReference<>();
+        try {f=commands.submit(()->{
+            dispatchedLocal.set(localShell);
+            if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
+            return execute(name,new JSONObject(args));
+        });}
         catch(RejectedExecutionException e){return fail("Session stopped");}
         int timeout=25;
         if(name.equals("adb_install")||name.equals("adb_push")||name.equals("ui_batch")||name.equals("ui_snapshot")||name.equals("ui_observe"))timeout=90;
         else if(name.equals("adb_shell")){try{timeout=Math.max(1,Math.min(90,new JSONObject(args).optInt("timeout_seconds",30)));}catch(Exception ignored){}}
         try{return f.get(timeout,TimeUnit.SECONDS);}
-        catch(TimeoutException e){f.cancel(true);closeLocal();if(name.startsWith("ui_")||name.equals("get_ui_tree"))closeFastUi();return fail("ADB operation timed out. Check result before retrying.");}
+        catch(TimeoutException e){f.cancel(true);closeLocalIfSame(dispatchedLocal.get());if(name.startsWith("ui_")||name.equals("get_ui_tree"))closeFastUi();return fail("ADB operation timed out. Check result before retrying. The transport may recover automatically; the command is not replayed.");}
         catch(InterruptedException e){f.cancel(true);Thread.currentThread().interrupt();return fail("Interrupted");}
         catch(ExecutionException e){
             Throwable cause=e.getCause();String msg=cause.getMessage();
+            if(cause instanceof android.os.DeadObjectException||cause instanceof TimeoutException)
+                closeLocalIfSame(dispatchedLocal.get());
             if((name.startsWith("adb_")||name.startsWith("ui_"))&&msg!=null)return fail("ADB: "+msg.substring(0,Math.min(400,msg.length())));
             return fail("ADB command failed: "+cause.getClass().getSimpleName());
         }
@@ -338,9 +401,11 @@ public final class TunnelService extends Service implements Bridge {
             return ok(Build.MANUFACTURER+" "+Build.MODEL+"; Android "+Build.VERSION.RELEASE+"; ADB "+(connected?"connected":"disconnected")
                 +"; input="+allowInput+"; shell="+allowShell+"; wake_lock="+(wakeLock!=null&&wakeLock.isHeld())
                 +"; battery_exempt="+pm.isIgnoringBatteryOptimizations(getPackageName())+"; foreground_session="+active
-                +"; local_shell="+localAlive()+"; local_starting="+localStarting+"; local_status="+localStatus+"; transport="+(localAlive()?"binder":connected?"adb":"none"));
+                +"; local_shell="+localAlive()+"; local_starting="+localStarting+"; local_status="+localStatus
+                +"; local_auto_recovery="+localRecovery.enabled()+"; local_retry_ms="+localRecovery.remaining(SystemClock.elapsedRealtime())
+                +"; transport="+(localAlive()?"binder":connected?"adb":"none"));
         }
-        if(!localAlive()&&!ensureAdb(adb))return fail("Local shell inactive; ADB disconnected. Activate locally with Wi-Fi.");
+        if(!localAlive()&&!ensureAdb(adb))return fail(localRecovery.enabled()?"Local shell recovery pending; ADB unavailable. Enable wireless debugging and restore paired ADB.":"Local shell inactive; ADB disconnected. Activate locally with Wi-Fi.");
         if(name.startsWith("adb_")){
             if(!allowShell)return fail("Enable Full ADB access on the phone and reconnect");
             AdbOperations ops=operations(adb);

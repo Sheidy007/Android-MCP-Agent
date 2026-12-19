@@ -145,7 +145,7 @@ public final class MainActivity extends Activity {
         saved=text("",12,MUTED,false);config.addView(saved);
 
         space(root,12);LinearLayout powerCard=fold(root,"Работа в фоне",false);
-        powerCard.addView(text("Активная MCP-сессия удерживает процессор, восстанавливает туннель и ADB по сохранённому порту. Повышает расход батареи. STOP прекращает работу. После принудительной остановки или перезагрузки запуск вручную.",13,MUTED,false));
+        powerCard.addView(text("Активная MCP-сессия удерживает процессор, восстанавливает туннель, ADB и ранее активированный локальный shell в текущей сессии. Повышает расход батареи. STOP прекращает работу. После завершения процесса, принудительной остановки или перезагрузки shell активируется вручную.",13,MUTED,false));
         space(powerCard,10);addButton(powerCard,"Настройки энергосбережения",SECONDARY,PRIMARY,()->{
             try{startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));}
             catch(Exception e){startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,android.net.Uri.parse("package:"+getPackageName())));}

@@ -33,6 +33,11 @@ jobs:
           mkdir -p /tmp/mcp-tests
           javac -d /tmp/mcp-tests app/src/main/java/dev/local/mcpagent/ShellV2Reader.java tests/ShellV2ReaderTest.java
           java -cp /tmp/mcp-tests dev.local.mcpagent.ShellV2ReaderTest
+      - name: Test session-scoped shell recovery
+        run: |
+          mkdir -p /tmp/mcp-tests
+          javac -d /tmp/mcp-tests app/src/main/java/dev/local/mcpagent/ShellRecovery.java tests/ShellRecoveryTest.java
+          java -cp /tmp/mcp-tests dev.local.mcpagent.ShellRecoveryTest
       - name: Build APK
         run: bash build.sh
       - name: Sign with reproducible public test certificate
