@@ -45,6 +45,22 @@ final class AdbOperations {
         if(raw.exit!=0||raw.truncated||raw.stdout.length==0)throw new IOException("screencap failed");
         return raw.stdout;
     }
+    byte[] captureClip(int w,int h)throws Exception{
+        if(w<16||h<16||w>720||h>720||w%16!=0||h%16!=0)throw new IOException("Invalid video size");
+        String path="/data/local/tmp/mcp-frame-"+UUID.randomUUID()+".mp4";
+        // Restrict file mode and remove temporary clip on normal shell exit.
+        String cmd="umask 077; trap 'rm -f "+path+"' EXIT; screenrecord --size "+w+"x"+h+
+            " --bit-rate 400000 --time-limit 2 "+path+" && cat "+path;
+        try{
+            RawResult r=runRaw(cmd,MAX_OUTPUT,12,true);
+            if(r.exit!=0||r.truncated||r.stdout==null||r.stdout.length<12||
+                r.stdout[4]!='f'||r.stdout[5]!='t'||r.stdout[6]!='y'||r.stdout[7]!='p')
+                throw new IOException("H.264 capture did not return a complete MP4");
+            return r.stdout;
+        }finally{
+            if(!Thread.currentThread().isInterrupted())try{shell("rm -f "+path,3,true);}catch(Exception ignored){}
+        }
+    }
     private RawResult runRaw(String command,int maxOutput,int timeout,boolean privileged)throws Exception{
         byte[] utf=command.getBytes(StandardCharsets.UTF_8);
         if(utf.length==0||utf.length>8192||command.indexOf('\0')>=0)throw new IOException("Command must contain 1–8192 UTF-8 bytes");
@@ -149,7 +165,7 @@ final class AdbOperations {
         File tmp=File.createTempFile("mcp-transfer-",".apk",context.getCacheDir());
         HttpsURLConnection c=(HttpsURLConnection)u.openConnection();
         c.setConnectTimeout(12000);c.setReadTimeout(20000);c.setInstanceFollowRedirects(true);
-        c.setRequestProperty("User-Agent","Android-MCP-Agent/0.4.0");
+        c.setRequestProperty("User-Agent","Android-MCP-Agent/0.4.1");
         boolean ok=false;
         try{
             int code=c.getResponseCode();if(code!=200)throw new IOException("Download HTTP "+code);

@@ -555,9 +555,9 @@ public final class FastUiMain {
                         result.put("accepted",true);break;
                     }
                     case "collect":result.put("data",collect(guard,s,deadline));break;
-                    case "back":case "home":{
+                    case "back":case "home":case "notifications":{
                         AccessibilityNodeInfo r=root(guard,deadline);r.recycle();
-                        int action=op.equals("back")?AccessibilityService.GLOBAL_ACTION_BACK:AccessibilityService.GLOBAL_ACTION_HOME;
+                        int action=op.equals("back")?AccessibilityService.GLOBAL_ACTION_BACK:op.equals("home")?AccessibilityService.GLOBAL_ACTION_HOME:AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS;
                         if(!ui.performGlobalAction(action))throw new IOException("Global action rejected");
                         result.put("accepted",true);break;
                     }

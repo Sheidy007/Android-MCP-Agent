@@ -5,6 +5,11 @@ import android.content.*;
 import android.content.pm.*;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Rect;
+import android.net.ConnectivityManager;
+import android.net.NetworkCapabilities;
+import java.util.regex.Pattern;
+import java.util.regex.Matcher;
 import android.os.*;
 import android.util.Base64;
 import android.util.DisplayMetrics;
@@ -324,6 +329,8 @@ public final class TunnelService extends Service implements Bridge {
     private String execute(String name,JSONObject a)throws Exception{
         if(!active)throw new IOException("Stopped");
         if(name.equals("agent_info"))return ok(new AdbOperations(this,null).agentInfo().toString());
+        if(name.equals("system_status"))return ok(systemStatus().toString());
+        if(name.equals("app_info"))return ok(appInfo(a.getString("package")).toString());
         LocalAdb adb=LocalAdb.get();
         if(name.equals("device_info")){
             boolean connected=adb.isConnected();
@@ -346,7 +353,7 @@ public final class TunnelService extends Service implements Bridge {
             }
         }
         if(getSystemService(KeyguardManager.class).isKeyguardLocked()||!getSystemService(PowerManager.class).isInteractive())return fail("Unlock and wake phone manually");
-        if(!allowInput&&!Set.of("get_screen","get_ui_tree","list_apps","ui_snapshot","ui_observe","ui_batch").contains(name))return fail("Input not authorized for this session");
+        if(!allowInput&&!Set.of("get_screen","get_ui_tree","list_apps","ui_snapshot","ui_observe","ui_batch","ui_capture","get_node_screen","get_screen_sequence").contains(name))return fail("Input not authorized for this session");
         if(name.equals("ui_batch")){
             JSONObject req=new JSONObject(a.toString()).put("read_only",!allowInput);
             return ok(fastRequest(adb,req).toString());
@@ -384,6 +391,19 @@ public final class TunnelService extends Service implements Bridge {
                 return shellReply(adb,"am start -n "+component);
             }
             case "get_screen": return screenshot(adb);
+            case "ui_capture":return captureUi(adb,a);
+            case "get_node_screen":return captureNode(adb,a);
+            case "get_screen_sequence":{
+                if(!allowShell)return fail("Full ADB access required for short H.264 capture");
+                JSONObject result=ScreenFrames.capture(this,operations(adb),m.widthPixels,m.heightPixels,a.has("count")?integer(a,"count",1,3):3);
+                if(!uiAllowed())return fail("Screen locked or session stopped during capture");
+                return result.toString();
+            }
+            case "open_notifications":{
+                JSONObject req=new JSONObject().put("steps",new JSONArray().put(new JSONObject().put("op","notifications")));
+                JSONObject result=fastRequest(adb,req);
+                return reply(result.optBoolean("ok"),result.toString());
+            }
             case "get_ui_tree": return uiTree(adb);
             case "tap": return shellReply(adb,"input tap "+coord(a,"x",m.widthPixels)+" "+coord(a,"y",m.heightPixels));
             case "swipe": return shellReply(adb,"input swipe "+coord(a,"x1",m.widthPixels)+" "+coord(a,"y1",m.heightPixels)+" "+coord(a,"x2",m.widthPixels)+" "+coord(a,"y2",m.heightPixels)+" "+integer(a,"duration_ms",100,1000));
@@ -397,6 +417,101 @@ public final class TunnelService extends Service implements Bridge {
             case "press_enter": return shellReply(adb,"input keyevent 66");
             default: return fail("Unknown tool");
         }
+    }
+    private JSONObject systemStatus()throws Exception{
+        BatteryManager bm=getSystemService(BatteryManager.class);
+        ActivityManager am=getSystemService(ActivityManager.class);
+        ActivityManager.MemoryInfo mem=new ActivityManager.MemoryInfo();am.getMemoryInfo(mem);
+        StatFs fs=new StatFs(getFilesDir().getAbsolutePath());
+        ConnectivityManager cm=getSystemService(ConnectivityManager.class);
+        NetworkCapabilities nc=cm.getNetworkCapabilities(cm.getActiveNetwork());
+        JSONArray transports=new JSONArray();
+        if(nc!=null){
+            if(nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI))transports.put("wifi");
+            if(nc.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR))transports.put("cellular");
+            if(nc.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))transports.put("ethernet");
+            if(nc.hasTransport(NetworkCapabilities.TRANSPORT_VPN))transports.put("vpn");
+        }
+        return new JSONObject().put("battery_percent",bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY))
+            .put("charging",bm.isCharging()).put("ram_available_bytes",mem.availMem).put("ram_total_bytes",mem.totalMem)
+            .put("low_memory",mem.lowMemory).put("storage_available_bytes",fs.getAvailableBytes())
+            .put("storage_total_bytes",fs.getTotalBytes()).put("uptime_ms",SystemClock.elapsedRealtime())
+            .put("network_transports",transports).put("internet_validated",nc!=null&&nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED))
+            .put("local_shell",localAlive()).put("mcp_ready",ready);
+    }
+    private JSONObject appInfo(String p)throws Exception{
+        if(!p.matches("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+"))throw new IOException("Invalid package");
+        PackageManager pm=getPackageManager();
+        if(pm.getLaunchIntentForPackage(p)==null&&!p.equals(getPackageName()))throw new IOException("App not launchable");
+        PackageInfo info=pm.getPackageInfo(p,0);
+        return new JSONObject().put("package",p).put("label",info.applicationInfo.loadLabel(pm).toString())
+            .put("version_name",info.versionName==null?"":info.versionName).put("version_code",info.getLongVersionCode())
+            .put("enabled",info.applicationInfo.enabled).put("target_sdk",info.applicationInfo.targetSdkVersion);
+    }
+    private JSONObject uiRead(LocalAdb adb,JSONObject step)throws Exception{
+        JSONObject req=new JSONObject().put("read_only",true).put("steps",new JSONArray().put(step));
+        JSONObject result=fastRequest(adb,req);
+        if(!result.optBoolean("ok"))throw new IOException(result.optString("error","UI read failed"));
+        return result.getJSONArray("results").getJSONObject(0).getJSONObject("data");
+    }
+    private static JSONObject imageReply(Bitmap source,Rect crop,String message)throws Exception{
+        Bitmap clipped=source,reduced=source;
+        try{
+            if(crop!=null){
+                if(!crop.intersect(0,0,source.getWidth(),source.getHeight())||crop.isEmpty())throw new IOException("Element outside screenshot");
+                clipped=Bitmap.createBitmap(source,crop.left,crop.top,crop.width(),crop.height());
+            }
+            double scale=Math.min(1,1200.0/Math.max(clipped.getWidth(),clipped.getHeight()));
+            reduced=scale<1?Bitmap.createScaledBitmap(clipped,Math.max(1,(int)(clipped.getWidth()*scale)),Math.max(1,(int)(clipped.getHeight()*scale)),true):clipped;
+            try(ByteArrayOutputStream out=new ByteArrayOutputStream()){
+                if(!reduced.compress(Bitmap.CompressFormat.JPEG,80,out)||out.size()>2000000)throw new IOException("JPEG encode failed or exceeds limit");
+                return new JSONObject().put("ok",true).put("message",message).put("image",Base64.encodeToString(out.toByteArray(),Base64.NO_WRAP)).put("mime","image/jpeg");
+            }
+        }finally{
+            if(reduced!=source&&reduced!=clipped)reduced.recycle();
+            if(clipped!=source)clipped.recycle();
+        }
+    }
+    private Bitmap rawScreen(LocalAdb adb)throws Exception{
+        byte[] raw=operations(adb).capturePng();
+        Bitmap b=BitmapFactory.decodeByteArray(raw,0,raw.length);
+        if(b==null)throw new IOException("Screenshot unavailable");
+        return b;
+    }
+    private String captureUi(LocalAdb adb,JSONObject a)throws Exception{
+        String pkg=a.optString("package","");
+        JSONObject step=new JSONObject(a.toString()).put("op","snapshot");
+        JSONObject before=uiRead(adb,step);
+        String actual=before.getString("package");
+        Bitmap b=rawScreen(adb);
+        try{
+            JSONObject after=uiRead(adb,new JSONObject().put("op","snapshot").put("package",actual).put("max_nodes",1));
+            if(!uiAllowed()||!actual.equals(after.optString("package"))||
+                !before.optString("window_bounds").equals(after.optString("window_bounds")))
+                return fail("UI changed during capture; inspect and retry");
+            before.put("capture_note","Tree and image are adjacent reads, not atomic; package and window bounds rechecked.");
+            return imageReply(b,null,before.toString()).toString();
+        }finally{b.recycle();}
+    }
+    private String captureNode(LocalAdb adb,JSONObject a)throws Exception{
+        String pkg=a.getString("package");if(pkg.isEmpty())throw new IOException("Expected package required");
+        JSONObject step=new JSONObject().put("op","find").put("package",pkg).put("selector",a.getJSONObject("selector"));
+        JSONObject node=uiRead(adb,step);
+        String bounds=node.getString("bounds");
+        Matcher m=Pattern.compile("\\[(-?\\d+),(-?\\d+)\\]\\[(-?\\d+),(-?\\d+)\\]").matcher(bounds);
+        if(!m.matches())throw new IOException("Invalid bounds");
+        Rect crop=new Rect(Integer.parseInt(m.group(1)),Integer.parseInt(m.group(2)),Integer.parseInt(m.group(3)),Integer.parseInt(m.group(4)));
+        Bitmap b=rawScreen(adb);
+        try{
+            JSONObject after=uiRead(adb,step);
+            if(!uiAllowed()||!bounds.equals(after.optString("bounds"))||
+                !node.optString("ref").equals(after.optString("ref"))||
+                !node.optString("text").equals(after.optString("text"))||
+                !node.optString("content-desc").equals(after.optString("content-desc")))
+                return fail("Element changed during capture; inspect and retry");
+            node.put("capture_note","Cropped screen coordinates; target rechecked, reads are not atomic.");
+            return imageReply(b,crop,node.toString()).toString();
+        }finally{b.recycle();}
     }
     private static int integer(JSONObject a,String name,int lo,int hi)throws JSONException{
         Object v=a.get(name);if(!(v instanceof Number))throw new JSONException("Invalid integer");
@@ -462,7 +577,12 @@ public final class TunnelService extends Service implements Bridge {
         }
         JSONArray steps=req.optJSONArray("steps");
         if(steps!=null)for(int i=0;i<steps.length();i++){
-            if("observe".equals(steps.getJSONObject(i).optString("op")))
+            JSONObject step=steps.getJSONObject(i),selector=step.optJSONObject("selector");
+            if(step.has("row_id")||"overlap".equals(step.optString("scroll_mode"))||
+                (selector!=null&&selector.has("ref"))||"notifications".equals(step.optString("op")))
+                return new JSONObject().put("ok",false).put("engine","compressed_batch").put("completed",0)
+                    .put("error","This operation requires the persistent UI worker").put("results",new JSONArray());
+            if("observe".equals(step.optString("op")))
                 return new JSONObject().put("ok",false).put("engine","compressed_batch").put("completed",0)
                     .put("error","Delta observation requires the persistent UI worker; use ui_snapshot").put("results",new JSONArray());
         }
