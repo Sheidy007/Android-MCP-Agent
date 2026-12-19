@@ -51,7 +51,7 @@ public final class MainActivity extends Activity {
         top.addView(mark,new LinearLayout.LayoutParams(dp(48),dp(48)));
         LinearLayout titles=vertical();LinearLayout.LayoutParams titleParams=new LinearLayout.LayoutParams(0,-2,1);titleParams.leftMargin=dp(14);
         titles.addView(text("Android MCP",25,INK,true));titles.addView(text("LOCAL DEVICE AGENT",10,MUTED,true));
-        top.addView(titles,titleParams);TextView ver=text("0.3.4",11,MUTED,true);top.addView(ver);root.addView(top);
+        top.addView(titles,titleParams);TextView ver=text("0.4.0",11,MUTED,true);top.addView(ver);root.addView(top);
         space(root,22);
 
         LinearLayout hero=panel(root,24,HIGH,20);
@@ -96,6 +96,7 @@ public final class MainActivity extends Activity {
 
         space(adbDetails,10);advanced=fold(adbDetails,"Первичное сопряжение: порт и код",false);
         advanced.addView(text("После установки или отзыва ADB-ключа открой окно сопряжения в беспроводной отладке.",12,MUTED,false));
+        space(advanced,8);addButton(advanced,"Сопряжение через уведомление",SECONDARY,PRIMARY,this::notificationPair);
         space(advanced,10);fieldLabel(advanced,"Порт сопряжения");pairPort=field(advanced,"Порт из окна сопряжения",false);pairPort.setInputType(InputType.TYPE_CLASS_NUMBER);
         space(advanced,10);fieldLabel(advanced,"Код сопряжения");pin=field(advanced,"6 цифр",true);pin.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_VARIATION_PASSWORD);
         space(advanced,10);addButton(advanced,"Сопрячь",SECONDARY,PRIMARY,this::manualPair);
@@ -163,6 +164,7 @@ public final class MainActivity extends Activity {
         else if(running)detail="Shell: "+TunnelService.localStatus+". "+(adbConnected?"Транспорт ADB.":"Нет локального транспорта.")+" Повтор активации — в блоке ADB.";
         else detail="Общий запуск: ADB, shell и MCP.";
         if(!localMessage.isEmpty()&&!starting)detail+="\n"+localMessage;
+        if(!PairingService.status.isEmpty()&&!running)detail+="\n"+PairingService.status;
         summary.setText(detail);
         primary.setText(running?"Остановить всё":busy?"Подключение…":"Подключить всё");
         primary.setEnabled(running||!busy);
@@ -194,12 +196,12 @@ public final class MainActivity extends Activity {
     }
     private void primaryAction(){
         if(TunnelService.running){stopSession(true);return;}
-        if(busy||!saveSettings(false)||!notifications())return;
+        if(busy||PairingService.running||!saveSettings(false)||!notifications())return;
         startTunnel(true);
     }
     private void mcpOnlyAction(){
         if(TunnelService.running){stopSession(false);return;}
-        if(busy||!saveSettings(false)||!notifications())return;
+        if(busy||PairingService.running||!saveSettings(false)||!notifications())return;
         startTunnel(false);
     }
     private void stopSession(boolean all){
@@ -226,7 +228,7 @@ public final class MainActivity extends Activity {
         try{startForegroundService(i);localMessage="";}catch(Exception e){localMessage="Ошибка запуска: "+e.getClass().getSimpleName();}update();
     }
     private void connectAdb(boolean automatic){
-        if(busy)return;
+        if(busy||PairingService.running)return;
         final int p;try{p=automatic?0:parsePort(port);}catch(Exception e){toast("Введи порт ADB от 1 до 65535");return;}
         busy=true;localMessage=p==0?"Поиск локального ADB через mDNS…":"Подключение к 127.0.0.1:"+p;update();
         if(TunnelService.running){
@@ -244,8 +246,14 @@ public final class MainActivity extends Activity {
             runOnUiThread(()->{if(isDestroyed())return;busy=false;adbConnected=success;localMessage=result;update();});
         });
     }
+    private void notificationPair(){
+        if(busy||TunnelService.running||PairingService.running){toast("Останови текущую сессию или сопряжение");return;}
+        if(!notifications())return;
+        startForegroundService(new Intent(this,PairingService.class).setAction(PairingService.START));
+        openDeveloper();
+    }
     private void manualPair(){
-        if(busy||TunnelService.running)return;
+        if(busy||TunnelService.running||PairingService.running){toast("Сначала заверши текущее сопряжение или MCP");return;}
         try{
             int p=parsePort(pairPort);String c=value(pin);if(!c.matches("[0-9]{6}"))throw new IllegalArgumentException();
             pin.setText("");busy=true;localMessage="Сопряжение…";update();

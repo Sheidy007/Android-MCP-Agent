@@ -16,6 +16,7 @@ import org.json.*;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import java.security.MessageDigest;
 
 /**
  * ADB-shell UI worker. Runs under app_process over the existing ADB stream,
@@ -171,8 +172,27 @@ public final class FastUiMain {
         if(!pkg.isEmpty()&&!pkg.equals(actual)){r.recycle();throw new IOException("Unexpected active package: "+actual);}
         return r;
     }
+    private static String digest(String value){
+        try{
+            byte[] b=MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
+            StringBuilder s=new StringBuilder(24);
+            final String hex="0123456789abcdef";
+            for(int i=0;i<12;i++){s.append(hex.charAt((b[i]>>>4)&15));s.append(hex.charAt(b[i]&15));}
+            return s.toString();
+        }catch(Exception e){throw new IllegalStateException(e);}
+    }
+    // Semantic reference: no editable/password contents, no absolute node index.
+    // Identical semantic elements intentionally share a reference; live lookup
+    // rejects ambiguity instead of selecting the first matching element.
+    private static String nodeRef(AccessibilityNodeInfo n){
+        String t=n.isEditable()||n.isPassword()?"":str(n.getText());
+        String d=n.isEditable()||n.isPassword()?"":str(n.getContentDescription());
+        return digest(str(n.getPackageName())+"\u001f"+n.getWindowId()+"\u001f"+str(n.getViewIdResourceName())+
+            "\u001f"+str(n.getClassName())+"\u001f"+t+"\u001f"+d+"\u001f"+n.isEditable());
+    }
     private static boolean matches(AccessibilityNodeInfo n,JSONObject sel){
         if(n.isPassword()||!n.isVisibleToUser())return false;
+        if(sel.has("ref")&&!nodeRef(n).equals(sel.optString("ref")))return false;
         String id=str(n.getViewIdResourceName()),text=n.isEditable()?"":str(n.getText()),desc=n.isEditable()?"":str(n.getContentDescription()),cls=str(n.getClassName());
         if(sel.has("text")&&!text.equals(sel.optString("text")))return false;
         if(sel.has("contains")&&!text.toLowerCase(Locale.ROOT).contains(sel.optString("contains").toLowerCase(Locale.ROOT)))return false;
@@ -182,11 +202,11 @@ public final class FastUiMain {
         if(sel.has("clickable")&&n.isClickable()!=sel.optBoolean("clickable"))return false;
         if(sel.has("scrollable")&&n.isScrollable()!=sel.optBoolean("scrollable"))return false;
         if(sel.has("editable")&&n.isEditable()!=sel.optBoolean("editable"))return false;
-        return sel.has("text")||sel.has("contains")||sel.has("description")||sel.has("id")||sel.has("class")||sel.has("clickable")||sel.has("scrollable")||sel.has("editable");
+        return sel.has("ref")||sel.has("text")||sel.has("contains")||sel.has("description")||sel.has("id")||sel.has("class")||sel.has("clickable")||sel.has("scrollable")||sel.has("editable");
     }
     private static JSONObject node(AccessibilityNodeInfo n,int index,int parent,int textLimit)throws Exception{
         Rect b=new Rect();n.getBoundsInScreen(b);
-        JSONObject o=new JSONObject().put("i",index).put("parent",parent).put("bounds","["+b.left+","+b.top+"]["+b.right+","+b.bottom+"]");
+        JSONObject o=new JSONObject().put("i",index).put("parent",parent).put("ref",nodeRef(n)).put("bounds","["+b.left+","+b.top+"]["+b.right+","+b.bottom+"]");
         String id=str(n.getViewIdResourceName()),cls=str(n.getClassName());
         if(!id.isEmpty())o.put("resource-id",id);
         if(!cls.isEmpty())o.put("class",cls);
@@ -240,11 +260,13 @@ public final class FastUiMain {
         AccessibilityNodeInfo r=root(pkg,deadline);
         ArrayDeque<AccessibilityNodeInfo> q=new ArrayDeque<>();q.push(r);
         int wanted=bounded(sel,"index",0,0,100),match=0,visited=0;
+        boolean uniqueRef=sel.has("ref");AccessibilityNodeInfo refHit=null;
+        if(uniqueRef&&wanted!=0){r.recycle();throw new IOException("ref cannot be combined with nonzero index");}
         try{
             // Fully qualified resource IDs have a native lookup path. Only
             // use a unique refreshed result; ambiguous matches retain DFS order.
             String id=sel.optString("id","");
-            if(wanted==0&&id.contains(":id/")){
+            if(!uniqueRef&&wanted==0&&id.contains(":id/")){
                 List<AccessibilityNodeInfo> nativeHits=r.findAccessibilityNodeInfosByViewId(id);
                 if(nativeHits!=null){
                     AccessibilityNodeInfo unique=null;int count=0;
@@ -261,12 +283,23 @@ public final class FastUiMain {
                 checkTime(deadline);AccessibilityNodeInfo n=q.pop();boolean keep=false;
                 try{
                     if(n.isPassword()||!n.isVisibleToUser())continue;
-                    if(matches(n,sel)&&match++==wanted){keep=true;return n;}
+                    if(matches(n,sel)){
+                        if(uniqueRef){
+                            if(refHit!=null)throw new IOException("Ambiguous UI ref; use a more specific selector");
+                            refHit=AccessibilityNodeInfo.obtain(n);
+                        }else if(match++==wanted){keep=true;return n;}
+                    }
                     for(int i=n.getChildCount()-1;i>=0;i--){AccessibilityNodeInfo c=n.getChild(i);if(c!=null)q.push(c);}
                 }finally{if(!keep)n.recycle();}
             }
+            if(uniqueRef){
+                if(!q.isEmpty())throw new IOException("UI ref uniqueness not verified within traversal limit");
+                if(refHit!=null&&refHit.refresh()&&matches(refHit,sel)){
+                    AccessibilityNodeInfo result=refHit;refHit=null;return result;
+                }
+            }
             return null;
-        }finally{while(!q.isEmpty())q.pop().recycle();}
+        }finally{if(refHit!=null)refHit.recycle();while(!q.isEmpty())q.pop().recycle();}
     }
     private AccessibilityNodeInfo waitFind(String pkg,JSONObject selector,int timeout,long deadline)throws Exception{
         long stop=Math.min(deadline,SystemClock.uptimeMillis()+timeout);
@@ -384,9 +417,45 @@ public final class FastUiMain {
                 reason="interrupted: "+safeError(e);break;
             }
         }
-        return new JSONObject().put("pages",out).put("stop_reason",reason).put("page_count",out.length())
+        JSONObject result=new JSONObject().put("pages",out).put("stop_reason",reason).put("page_count",out.length())
             .put("scrolls",scrolls).put("scroll_mode",mode).put("truncated",truncated||!reason.equals("end_or_scroll_rejected"))
             .put("coverage","not_verified").put("package",guard);
+        if(step.has("row_id")){
+            String rowId=step.getString("row_id");
+            if(rowId.isEmpty()||rowId.length()>200)throw new IOException("Invalid row_id");
+            LinkedHashMap<String,JSONObject> unique=new LinkedHashMap<>();
+            int total=0;boolean limited=false;int extra=0;
+            for(int p=0;p<out.length();p++){
+                JSONArray nodes=out.getJSONObject(p).getJSONArray("nodes");
+                for(int i=0;i<nodes.length();i++){
+                    JSONObject row=nodes.getJSONObject(i);
+                    String id=row.optString("resource-id");
+                    if(!id.equals(rowId)&&!id.endsWith(":id/"+rowId))continue;
+                    JSONArray content=new JSONArray();Set<Integer> descendants=new HashSet<>();
+                    descendants.add(row.getInt("i"));
+                    for(int j=i;j<nodes.length();j++){
+                        JSONObject node=nodes.getJSONObject(j);
+                        if(j!=i&&!descendants.contains(node.optInt("parent",-1)))break;
+                        descendants.add(node.getInt("i"));
+                        JSONObject clean=new JSONObject();
+                        for(String k:new String[]{"resource-id","class","text","content-desc","checked","selected","editable"})if(node.has(k))clean.put(k,node.get(k));
+                        content.put(clean);
+                    }
+                    if(content.length()==0)continue;
+                    String key=digest(content.toString());total++;
+                    JSONObject old=unique.get(key);
+                    if(old!=null)old.put("seen",old.optInt("seen",1)+1);
+                    else if(unique.size()<200&&extra+content.toString().length()<60000){
+                        JSONObject entry=new JSONObject().put("key",key).put("first_page",p).put("first_node",i).put("seen",1).put("content",content);
+                        unique.put(key,entry);extra+=entry.toString().length();
+                    }else limited=true;
+                }
+            }
+            JSONArray rows=new JSONArray();for(JSONObject item:unique.values())rows.put(item);
+            result.put("unique_rows",rows).put("row_occurrences",total).put("dedup_limited",limited)
+                .put("dedup_note","Exact visible row content only; distinct identical or partially clipped rows may merge or differ. Raw pages retained.");
+        }
+        return result;
     }
     /**
      * Request-driven delta stream. Only the last bounded, redacted observation
@@ -455,7 +524,7 @@ public final class FastUiMain {
                     }
                     case "click":{
                         AccessibilityNodeInfo n=waitFind(guard,s.getJSONObject("selector"),bounded(s,"timeout_ms",2500,0,12000),deadline);
-                        try{if(!click(n))throw new IOException("Click rejected");result.put("accepted",true);}finally{n.recycle();}break;
+                        try{if(!n.refresh()||!matches(n,s.getJSONObject("selector"))||!click(n))throw new IOException("Click rejected or stale selector");result.put("accepted",true);}finally{n.recycle();}break;
                     }
                     case "set_text":{
                         String value=s.getString("value");if(value.length()>8000)throw new IOException("Text too long");
