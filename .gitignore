@@ -5,3 +5,4 @@ app/libs/*.aar
 app/libs/*-sources.jar
 *.jks
 *.keystore
+app/libs/agentbridge.sha256

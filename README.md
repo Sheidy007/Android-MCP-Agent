@@ -95,3 +95,9 @@ Requires [SculptForge with sculptProtocol 1](https://github.com/Sheidy007/Sculpt
 Use a fresh batch_id. Each stroke tool and surface_pick requires expected_part_id on the step, next to tool and args. Unknown names and argument types fail preflight. Steps run in order and **do not roll back**. A failed step may have partial effects. Inspect progress.completed, phase and the current scene before continuing. A failed review does not mean the edit failed. Only the final multiview PNGs are forwarded. The last 128 IDs are remembered in service memory only. Avoid concurrent manual bridge calls. Each response is limited to 8 MiB, with up to 5 million base64 characters across three PNGs.
 
 [Подробный план и проверка на телефоне](https://github.com/Sheidy007/SculptForge/blob/ai-sculpt-session/android/AI_SCULPT_PLAN.md). Run tests/SculptClientTest.java with SculptClient.java on Java 17+ and org.json on the classpath. Run Go regression tests with go test ./mobilebridge after resolving dependencies.
+
+### Incremental builds
+
+The Android ADB edition of SculptForge now enables local AI Live by default and respects a saved opt-out. Android MCP permissions are unchanged.
+
+Run `bash build.sh` on Linux with the Android SDK/NDK and Go installed. The Go tools are pinned in go.mod. The build reuses the bridge for Java-only changes after checking the source fingerprint and AAR checksum. Delete app/libs/agentbridge.sha256 to force a rebuild after changing the toolchain environment. Gradle build caching is enabled.

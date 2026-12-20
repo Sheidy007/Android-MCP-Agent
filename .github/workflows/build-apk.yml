@@ -18,7 +18,8 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.27.5'
-          cache: false
+          cache: true
+          cache-dependency-path: go.sum
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
@@ -38,6 +39,15 @@ jobs:
           mkdir -p /tmp/mcp-tests
           javac -d /tmp/mcp-tests app/src/main/java/dev/local/mcpagent/ShellRecovery.java tests/ShellRecoveryTest.java
           java -cp /tmp/mcp-tests dev.local.mcpagent.ShellRecoveryTest
+      - name: Test Go bridge
+        run: go test -mod=readonly ./mobilebridge
+      - name: Cache Android Go bridge
+        uses: actions/cache@v4
+        with:
+          path: |
+            app/libs/agentbridge.aar
+            app/libs/agentbridge.sha256
+          key: mcp-aar-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum', 'mobilebridge/**', 'build.sh', '.github/workflows/build-apk.yml') }}
       - name: Build APK
         run: bash build.sh
       - name: Sign with reproducible public test certificate
