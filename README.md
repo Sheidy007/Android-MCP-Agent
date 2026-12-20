@@ -81,7 +81,7 @@ On some Android/HyperOS builds USB configuration changes when the screen locks o
 
 ## SculptForge on Android · 0.5.0
 
-Requires [SculptForge with sculptProtocol 1](https://github.com/Sheidy007/SculptForge/tree/ai-sculpt-session), AI Live enabled, an unlocked phone, Full ADB and active Local shell. The four tools use the existing shell worker directly. They never start a recording or replay edits via another transport.
+Requires [SculptForge with sculptProtocol 1](https://github.com/Sheidy007/SculptForge/tree/ai-sculpt-session), AI Live enabled, Full ADB and active Local shell. The four tools use the existing shell worker directly. They never start a recording or replay edits via another transport.
 
 1. **sculpt_status** returns the current Part ID, undo state, references, paged Parts and last batch progress. Refresh after switching documents. It can recover an outstanding response from this client by request ID.
 2. **sculpt_review** accepts e.g. `{"views":"front left three_quarter","size":384}`. Other presets are right, back, top and bottom. The camera stays in place. For a two-second temporal sample of the phone screen use get_screen_sequence separately.
@@ -139,3 +139,7 @@ The activity uses one background ADB status probe. A stale sample displays Пр�
 For SculptForge use sculpt_status and sculpt_help on the live phone. Start part_detach with preview=true. Use part_bisect before rigging and part_join_copy for selected IDs. Use expected_version and expected_part_id. Request uv_sheet or frame_pick as a single step to receive the actual image.
 
 Device regression checks after installing: observe an idle session, turn the screen off and on, restart wireless debugging while local shell is recovering, open the activity, request device_info during a long read-only command, then STOP. Verify the UI remains responsive, no previous operation is repeated, and no worker starts after STOP.
+
+### 0.8.5 • Screen-off projects
+
+Open the intended project before locking. Start a Full ADB session with Connect all. During that session the foreground agent binds the SculptForge bridge service and keeps its existing partial CPU wake lock. The binding carries no commands, does not open an Activity and ends with STOP. Native status, help, edits, offscreen reviews and timelapse can continue. The phone UI tools still require an interactive, unlocked device. Full ADB is a separate, powerful permission that continues to work while locked. Use only with trusted clients. Battery saving, network loss, force-stop and process reclamation can interrupt work. After an interruption check sculpt_status, pending batch ID and sculpt_review before issuing a new operation. Never automatically repeat uncertain edits. A service binding is not evidence that a project is loaded.

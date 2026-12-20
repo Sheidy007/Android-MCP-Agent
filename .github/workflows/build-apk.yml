@@ -41,6 +41,8 @@ jobs:
           java -cp /tmp/mcp-tests dev.local.mcpagent.ShellRecoveryTest
           javac -d /tmp/mcp-tests app/src/main/java/dev/local/mcpagent/TransportDeadline.java tests/TransportDeadlineTest.java
           java -cp /tmp/mcp-tests dev.local.mcpagent.TransportDeadlineTest
+          javac -d /tmp/mcp-tests app/src/main/java/dev/local/mcpagent/SculptAccess.java tests/SculptAccessTest.java
+          java -cp /tmp/mcp-tests dev.local.mcpagent.SculptAccessTest
       - name: Test SculptForge version guards, review sheets and crash recovery
         run: |
           curl -fsSL --retry 3 https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar -o /tmp/json.jar

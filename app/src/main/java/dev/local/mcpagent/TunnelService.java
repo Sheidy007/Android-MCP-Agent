@@ -34,6 +34,16 @@ public final class TunnelService extends Service implements Bridge {
     private volatile boolean manageAdb=false;
     // Only enabled by Connect all or an explicit local activation in this
     // running foreground session. Never persisted, never enabled by MCP-only.
+    private final SculptBinding sculptBinding=new SculptBinding(this,this::refreshNote);
+    private void bindSculptIfActive(){
+        if(active&&allowShell&&localRecovery.enabled()&&localAlive())sculptBinding.attach();
+    }
+    static String backgroundDescription(){
+        TunnelService s=instance;
+        if(s==null||!backgroundHeld())return "Фоновая служба выключена";
+        if(s.sculptBinding.connected())return "MCP и служба SculptForge активны";
+        return "Фоновая служба MCP активна";
+    }
     private final ShellRecovery localRecovery=new ShellRecovery();
     private volatile long fastRecoveryUntil=0, localLostAt=0, lastRecoveryMs=0;
     private volatile int localRestarts=0;
@@ -122,6 +132,7 @@ public final class TunnelService extends Service implements Bridge {
                 // STOP and publication of the new worker are mutually exclusive.
                 if(!active||!localRecovery.enabled()){c.close();throw new IOException("сессия остановлена");}
                 localShell=c;localRecovery.succeeded();localStatus="активен";
+                main.post(this::bindSculptIfActive);
                 if(localLostAt!=0){lastRecoveryMs=SystemClock.elapsedRealtime()-localLostAt;localLostAt=0;localRestarts++;}
             }
             return true;
@@ -407,6 +418,7 @@ public final class TunnelService extends Service implements Bridge {
     private void refreshNote(){
         if(!active)return;
         String message=status+(localAlive()?"; локальный shell":localRecovery.enabled()?"; shell: восстановление":adbVerified?"":"; ADB: проверь сохранённый порт");
+        if(sculptBinding.connected())message+=" · SculptForge в фоне";
         try{getSystemService(NotificationManager.class).notify(ID,note(message));}
         catch(RuntimeException e){android.util.Log.w("AndroidMCP","Notification unavailable");}
     }
@@ -436,6 +448,7 @@ public final class TunnelService extends Service implements Bridge {
             active=false;localRecovery.disable();closeLocal();
             status=why;running=false;ready=false;adbVerified=false;localStarting=false;localStatus="остановлен";
         }
+        sculptBinding.detach();
         unregisterScreenRecovery();
         clearResume();
         Session s=session;if(s!=null)s.stop();
@@ -448,6 +461,7 @@ public final class TunnelService extends Service implements Bridge {
             active=false;localRecovery.disable();closeLocal();
             running=false;ready=false;adbVerified=false;localStarting=false;localStatus="остановлен";
         }
+        sculptBinding.detach();
         unregisterScreenRecovery();
         main.removeCallbacksAndMessages(null);
         Session s=session;if(s!=null)s.stop();
@@ -553,8 +567,8 @@ public final class TunnelService extends Service implements Bridge {
                 default: return fail("Unknown ADB operation");
             }
         }
-        if(getSystemService(KeyguardManager.class).isKeyguardLocked()||!getSystemService(PowerManager.class).isInteractive())return fail("Unlock and wake phone manually");
-        if(name.startsWith("sculpt_")){
+        if(SculptAccess.nativeTool(name)){
+            main.post(this::bindSculptIfActive);
             LocalShellClient worker=localShell;
             if(!allowShell)return fail("Full ADB access required");
             if(worker==null||!worker.isAlive())return fail("Activate local shell for SculptForge tools");
@@ -565,11 +579,11 @@ public final class TunnelService extends Service implements Bridge {
                 && !a.has("recent") && a.optInt("size",384)>256;
             if(scaled)a.put("size",256);
             String result=sculpt.run(name,a,(method,line)->{
-                if(!uiAllowed()||!allowShell||worker!=localShell||Thread.currentThread().isInterrupted())
-                    throw new IOException("Session changed, locked or interrupted");
+                if(!sculptSession(worker))
+                    throw new IOException("Project session changed or interrupted. Inspect status before continuing.");
                 return worker.sculpt(method,line);
             });
-            if(!uiAllowed()||worker!=localShell)return fail("Session changed. Check scene before continuing.");
+            if(!sculptSession(worker))return fail("Session changed. Check scene before continuing.");
             if(name.equals("sculpt_status")||scaled){
                 JSONObject envelope=new JSONObject(result);
                 if(envelope.optBoolean("ok")){
@@ -580,7 +594,9 @@ public final class TunnelService extends Service implements Bridge {
                         else message=hint+" "+message;
                     } else {
                         JSONObject data=new JSONObject(message);
-                        data.put("available_memory_mb",memory.availMem/(1024*1024)).put("thermal_status",thermal);
+                        data.put("available_memory_mb",memory.availMem/(1024*1024)).put("thermal_status",thermal)
+                            .put("screen_interactive",getSystemService(PowerManager.class).isInteractive())
+                            .put("sculpt_service_bound",sculptBinding.connected());
                         if(scaled)data.put("quality",hint);
                         message=data.toString();
                     }
@@ -589,6 +605,7 @@ public final class TunnelService extends Service implements Bridge {
             }
             return result;
         }
+        if(!uiAllowed())return fail("Unlock and wake phone manually");
         if(!allowInput&&!Set.of("get_screen","get_ui_tree","list_apps","ui_snapshot","ui_observe","ui_batch","ui_capture","get_node_screen","get_screen_sequence").contains(name))return fail("Input not authorized for this session");
         if(name.equals("ui_batch")){
             JSONObject req=new JSONObject(a.toString()).put("read_only",!allowInput);
@@ -674,6 +691,7 @@ public final class TunnelService extends Service implements Bridge {
             .put("storage_total_bytes",fs.getTotalBytes()).put("uptime_ms",SystemClock.elapsedRealtime())
             .put("network_transports",transports).put("internet_validated",nc!=null&&nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED))
             .put("local_shell",localAlive()).put("mcp_ready",ready)
+            .put("sculpt_service_bound",sculptBinding.connected()).put("screen_interactive",getSystemService(PowerManager.class).isInteractive())
             .put("active_tool",operation).put("active_ms",operation.isEmpty()?0:Math.max(0,SystemClock.elapsedRealtime()-operationStarted))
             .put("command_timeouts",timeouts).put("local_restarts",localRestarts).put("last_recovery_ms",lastRecoveryMs);
     }
@@ -770,6 +788,10 @@ public final class TunnelService extends Service implements Bridge {
     }
     private void closeFastUi(){
         FastUiClient c=fastUi;fastUi=null;workerReady=false;if(c!=null)c.close();
+    }
+    private boolean sculptSession(LocalShellClient worker){
+        return SculptAccess.session(active,allowShell,localRecovery.enabled(),
+            worker!=null&&worker==localShell&&worker.isAlive(),Thread.currentThread().isInterrupted());
     }
     private boolean uiAllowed(){
         return active&&!getSystemService(KeyguardManager.class).isKeyguardLocked()

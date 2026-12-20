@@ -172,7 +172,7 @@ public final class MainActivity extends Activity {
         saved=text("",12,MUTED,false);config.addView(saved);
 
         space(root,4);LinearLayout powerCard=fold(root,"Работа в фоне",false);
-        powerCard.addView(text("Активная MCP-сессия удерживает процессор, восстанавливает туннель, ADB и ранее активированный локальный shell в текущей сессии. Повышает расход батареи. STOP прекращает работу. После завершения процесса, принудительной остановки или перезагрузки shell активируется вручную.",13,MUTED,false));
+        powerCard.addView(text("Открой проект SculptForge и нажми «Подключить всё» с полным ADB. При выключении экрана агент продолжит работу с проектом. Снимки интерфейса и касания требуют разблокировки. Фоновая работа расходует заряд. «Остановить всё» завершает сеанс. После завершения процесса запусти сеанс заново.",13,MUTED,false));
         space(powerCard,10);addButton(powerCard,"Настройки энергосбережения",SECONDARY,PRIMARY,()->{
             try{startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));}
             catch(Exception e){try{startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,android.net.Uri.parse("package:"+getPackageName())));}catch(Exception ignored){toast("Открой настройки батареи вручную");}}
@@ -214,7 +214,7 @@ public final class MainActivity extends Activity {
         showStatus(shellState,shell,local,starting&&!local);
         sectionDetail(sections[0],"ADB · "+adb+"    Shell · "+shell);
         sectionDetail(sections[1],ready?"Туннель подключён":running?"Подключение к OpenAI":"Туннель отключён");
-        sectionDetail(sections[2],TunnelService.backgroundHeld()?"Фоновая служба активна":"Фоновая служба выключена");
+        sectionDetail(sections[2],TunnelService.backgroundDescription());
         sectionDetail(sections[3],TunnelService.shortActivity());
         String detail="";
         if(local&&Boolean.FALSE.equals(sample))detail="Shell работает через Binder без ADB";
