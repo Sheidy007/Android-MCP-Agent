@@ -171,3 +171,9 @@ Use observe with `{"references":"0 1 2","focus":1,"zoom":3,"markers":true}` for 
 {"batch_id":"anchor-01","version":"<current>","part_id":7,"tool":"sculpt_pin","args":{"label":"rim","pick_id":"<current hit>"},"brief":true}
 ```
 A brief success returns ["ok", active_id, version] and the preview. Use full output for diagnostics and inspection. sculpt_status accepts since_version. A session may process up to 100 steps in a single sculpt_batch within 64 KB and the existing deadline. More than 12 requires an expected version, per-step part guards and a checkpoint. Partial completion is possible. Stop on missing replies, read status and inspect before continuing. A cold launch under keyguard can require opening SculptForge once after unlocking.
+
+### 0.8.9 • SculptForge mcp.13
+
+Use sculpt_review with watch=true, wait_ms=3000 and timing=true. After the first preview, an identical request waits for a new scene revision in one RPC on mcp.13. No image is returned on unchanged timeout. Older builds retain bounded polling. Reissue the watch after each reply. This is a long poll, not a continuous video feed.
+
+On sculpt_status only, start_if_closed=true allows one explicit activity launch if the provider reports that its listener is unavailable. Android may defer the activity until unlock. No lock settings are changed and no edit is replayed.

@@ -9,6 +9,7 @@ public final class SculptClientTest {
     private static final class Fake implements SculptClient.Transport {
         int calls, lists, reviews, movies, polls;
         String state = "closed";
+        int requestedWait;
         boolean wrong, lose, failReview, staleSheet;
         public String call(String method,String line) throws Exception {
             if (method.equals("status")) return state;
@@ -28,7 +29,7 @@ public final class SculptClientTest {
                 JSONArray tools = new JSONArray();
                 for (String name:new String[]{"sculpt_context","sculpt_checkpoint","stroke","bad","viewport_multiview","reference_compare"}) {
                     JSONObject props = new JSONObject().put("radius",new JSONObject().put("type","number"));
-                    if(name.equals("viewport_multiview"))props.put("if_version",new JSONObject().put("type","string")).put("base_frame",new JSONObject().put("type","string"));
+                    if(name.equals("viewport_multiview"))props.put("wait_ms",new JSONObject().put("type","number")).put("if_version",new JSONObject().put("type","string")).put("base_frame",new JSONObject().put("type","string"));
                     if(name.equals("reference_compare")) {
                         for(String field:new String[]{"size","index","zoom"})
                             props.put(field,new JSONObject().put("type","number"));
@@ -59,6 +60,7 @@ public final class SculptClientTest {
                 } else if (tool.equals("viewport_multiview")) {
                     if(!params.has("expected_version")){
                         result.put("structuredContent",new JSONObject().put("ok",true).put("version","v"+calls));
+                        requestedWait=params.getJSONObject("arguments").optInt("wait_ms");
                         if(("v"+calls).equals(params.getJSONObject("arguments").optString("if_version"))){
                             content.put(new JSONObject().put("type","text").put("text",
                                 new JSONObject().put("unchanged",true).put("version","v"+calls).toString()));
@@ -124,6 +126,8 @@ public final class SculptClientTest {
         check(new JSONObject(watcher.run("sculpt_review",watch,feed)).getJSONArray("images").length()==1);
         JSONObject unchanged=new JSONObject(watcher.run("sculpt_review",watch,feed));
         check(unchanged.getBoolean("ok")&&unchanged.getJSONArray("images").length()==0&&feed.reviews==1);
+        check(new JSONObject(watcher.run("sculpt_review",new JSONObject().put("watch",true)
+            .put("wait_ms",5000),feed)).getJSONArray("images").length()==0 && feed.requestedWait==5000);
         feed.calls++;
         check(new JSONObject(watcher.run("sculpt_review",watch,feed)).getJSONArray("images").length()==1);
         check(new JSONObject(watcher.run("sculpt_review",watch.put("views","right"),feed)).getJSONArray("images").length()==1);

@@ -586,7 +586,27 @@ public final class TunnelService extends Service implements Bridge {
             String result=sculpt.run(name,a,(method,line)->{
                 if(!sculptSession(worker))
                     throw new IOException("Project session changed or interrupted. Inspect status before continuing.");
-                return worker.sculpt(method,line);
+                try {
+                    return worker.sculpt(method,line);
+                } catch(IOException error) {
+                    // Only retry listener discovery after a definite negative answer.
+                    // Never retry a send, a timed out open or an interrupted edit.
+                    if(!"open".equals(method) || !"sculpt_status".equals(name) || !a.optBoolean("start_if_closed")
+                        || !String.valueOf(error.getMessage()).contains("Live is not listening") || !sculptSession(worker))
+                        throw error;
+                    AdbOperations.RawResult launch=worker.shell(
+                        "am start --user current -n org.sculptforge.app/.SculptForgeActivity",4096,4,true);
+                    if(launch.exit!=0)throw new IOException("Android declined SculptForge startup. Check the device.");
+                    for(int attempt=0;attempt<16;attempt++){
+                        Thread.sleep(350);
+                        if(!sculptSession(worker))throw new IOException("Session changed during startup");
+                        try{return worker.sculpt("open","");}
+                        catch(IOException e){
+                            if(!String.valueOf(e.getMessage()).contains("Live is not listening"))throw e;
+                        }
+                    }
+                    throw new IOException("SculptForge listener unavailable. Check AI Live and Android lock state. No edit sent.");
+                }
             });
             if(!sculptSession(worker))return fail("Session changed. Check scene before continuing.");
             if(name.equals("sculpt_status")||scaled){

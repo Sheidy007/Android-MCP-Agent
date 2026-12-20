@@ -508,10 +508,14 @@ final class SculptClient {
                             request.getJSONObject("args").put("if_version",watchVersion);
                     }
                     if (a.has("recent")) request.put("args",new JSONObject().put("recent",a.getInt("recent")));
+                    boolean nativeWait=wait>0 && settings.has("if_version") &&
+                        catalog.get("viewport_multiview").getJSONObject("inputSchema")
+                            .getJSONObject("properties").has("wait_ms");
+                    if(nativeWait)settings.put("wait_ms",wait);
                     long deadline=System.nanoTime()+wait*1000000L;
                     String result=execute(t,request,images);
                     int polls=1;
-                    while(watch && images.length()==0 && settings.has("if_version") && polls<10){
+                    while(!nativeWait && watch && images.length()==0 && settings.has("if_version") && polls<10){
                         long remaining=(deadline-System.nanoTime())/1000000L;
                         if(remaining<100)break;
                         Thread.sleep(Math.min(remaining,Math.min(800,150*polls)));
