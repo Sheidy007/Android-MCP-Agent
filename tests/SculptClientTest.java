@@ -34,6 +34,11 @@ public final class SculptClientTest {
             } else {
                 JSONObject params = request.getJSONObject("params");
                 String tool = params.getString("name");
+                if(params.has("expected_version")) {
+                    check(("v"+calls).equals(params.getString("expected_version")));
+                    result.put("structuredContent",new JSONObject().put("ok",true)
+                        .put("version","v"+(calls+(tool.equals("stroke")?1:0))));
+                }
                 JSONArray content = new JSONArray();
                 String message = "done";
                 if (tool.equals("project_timelapse")) {
@@ -44,6 +49,7 @@ public final class SculptClientTest {
                     reviews++;
                     if (failReview) throw new IOException("capture failed");
                     int count=params.getJSONObject("arguments").getString("views").split(" ").length;
+                    if(params.getJSONObject("arguments").optBoolean("sheet"))count=1;
                     for (int i=0;i<count;i++)
                         content.put(new JSONObject().put("type","image").put("mimeType","image/png").put("data","YWJj"));
                 } else if (tool.equals("sculpt_context")) message="{\"active_id\":7}";
@@ -100,6 +106,29 @@ public final class SculptClientTest {
             .put("steps",new JSONArray().put(edit).put(edit));
         JSONObject frames=new JSONObject(client.run("sculpt_batch",progress,movie));
         check(frames.getBoolean("ok") && frames.getJSONArray("images").length()==3 && movie.calls==2);
+        Fake bridge=new Fake();
+        java.io.File dir=java.nio.file.Files.createTempDirectory("journal").toFile();
+        SculptClient writer=new SculptClient();
+        writer.attach(dir);
+        JSONObject batch=new JSONObject().put("expected_version","v0").put("batch_id","persistent")
+            .put("steps",new JSONArray().put(edit).put(edit)).put("sheet",true)
+            .put("neutral",true).put("views","left30 front right45");
+        JSONObject reply=new JSONObject(writer.run("sculpt_batch",batch,bridge));
+        check(reply.getBoolean("ok") && reply.getJSONArray("images").length()==1 && bridge.calls==2);
+        SculptClient restored=new SculptClient();
+        restored.attach(dir);
+        check(restored.run("sculpt_batch",batch,bridge).contains("duplicate") && bridge.calls==2);
+        check(restored.run("sculpt_batch",batch.put("sheet",false),bridge).contains("Conflicting"));
+        check(restored.run("sculpt_review",new JSONObject().put("views","front front"),bridge).contains("Duplicate"));
+        bridge.lose=true;
+        batch.put("batch_id","lost").put("expected_version","v2");
+        check(restored.run("sculpt_batch",batch,bridge).contains("timeout"));
+        SculptClient restart=new SculptClient();
+        restart.attach(dir);
+        bridge.lose=false;
+        bridge.state="pending";
+        check(restart.run("sculpt_status",new JSONObject(),bridge).contains("confirmed"));
+        check(restart.run("sculpt_batch",batch,bridge).contains("duplicate") && bridge.calls==3);
         System.out.println("SculptClientTest passed");
     }
 }

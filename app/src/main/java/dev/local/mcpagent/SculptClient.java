@@ -1,6 +1,8 @@
 package dev.local.mcpagent;
 
-import java.io.IOException;
+import java.io.*;
+import java.nio.file.*;
+import java.security.MessageDigest;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import org.json.JSONArray;
@@ -10,13 +12,54 @@ import org.json.JSONObject;
 final class SculptClient {
     interface Transport { String call(String method, String line) throws Exception; }
     private final Map<String,JSONObject> catalog = new TreeMap<>();
-    private final LinkedHashSet<String> recent = new LinkedHashSet<>();
+    private final LinkedHashMap<String,JSONObject> recent = new LinkedHashMap<>();
+    private File journal;
+    private boolean unreadable, writing;
+    private JSONObject structured;
+    private String expected;
+
+    // No scene images, prompts, bridge credentials or unfiltered tool replies on disk.
+    synchronized void attach(File dir) {
+        journal = new File(dir,"sculpt-operations.json");
+        if (!journal.exists()) return;
+        try {
+            JSONObject stored = new JSONObject(new String(Files.readAllBytes(journal.toPath()),StandardCharsets.UTF_8));
+            JSONArray rows=stored.getJSONArray("entries");
+            for(int i=0;i<rows.length();i++) {
+                last=rows.getJSONObject(i);
+                recent.put(last.getString("batch_id"),last);
+            }
+            if (last!=null && !last.optBoolean("finished")) {
+                last.put("unknown",true);
+                pendingId=stored.optString("pending",null);
+            }
+        } catch(Exception e) { unreadable=true; }
+    }
+
+    private void persist() throws Exception {
+        if(journal==null || unreadable) return;
+        JSONArray rows=new JSONArray();
+        for(JSONObject row:recent.values()) rows.put(row);
+        byte[] bytes=new JSONObject().put("entries",rows).put("pending",pendingId)
+            .toString().getBytes(StandardCharsets.UTF_8);
+        File tmp=new File(journal.getParentFile(),journal.getName()+".tmp");
+        try(FileOutputStream out=new FileOutputStream(tmp)){
+            out.write(bytes);
+            out.getFD().sync();
+        }
+        Files.move(tmp.toPath(),journal.toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    private static String digest(JSONObject request) throws Exception {
+        byte[] hash=MessageDigest.getInstance("SHA-256").digest(request.toString().getBytes(StandardCharsets.UTF_8));
+        return Base64.getEncoder().encodeToString(hash);
+    }
     private final String prefix = UUID.randomUUID().toString();
     private long serial;
     private JSONObject last;
     private String pendingId;
     private String recovered;
-    private static final Set<String> VIEWS = Set.of("front","right","left","back","top","bottom","three_quarter");
+    private static final Set<String> VIEWS = Set.of("front","right","left","back","top","bottom","three_quarter","left30","right30","left45","right45","left60","right60");
 
     private static void check(boolean valid, String reason) throws IOException {
         if (!valid) throw new IOException(reason);
@@ -31,6 +74,7 @@ final class SculptClient {
             recovered = pendingId + (result!=null && Boolean.FALSE.equals(result.opt("isError"))
                 && !reply.has("error") ? " confirmed" : " error or unknown");
             pendingId = null;
+            if(last!=null) {last.put("recovery",recovered);persist();}
             return;
         }
         if ("open".equals(state)) return;
@@ -48,6 +92,7 @@ final class SculptClient {
             .put("params",params).toString();
         check(line.getBytes(StandardCharsets.UTF_8).length<=65536,"Request exceeds 64 KiB");
         pendingId = id;
+        if(writing) persist();
         JSONObject reply = new JSONObject(t.call("exchange",line));
         check(id.equals(reply.opt("id")) && "2.0".equals(reply.opt("jsonrpc")), "Unexpected RPC reply ID/version");
         pendingId = null;
@@ -112,7 +157,7 @@ final class SculptClient {
             };
             check(valid,name+"."+key+" expects "+type);
         }
-        if (Set.of("stroke","stroke_screen","stroke_reference","stroke_sequence","surface_pick").contains(name))
+        if (Set.of("stroke","stroke_screen","stroke_reference","stroke_sequence","surface_pick","sculpt_move","sculpt_merge_copy","sculpt_lid","sculpt_card","frame_pick","sculpt_sections").contains(name))
             check(step.has("expected_part_id"),"Set expected_part_id from sculpt_status for "+name);
         if (step.has("expected_part_id"))
             check(step.get("expected_part_id") instanceof Number n && n.longValue()>0 &&
@@ -122,11 +167,13 @@ final class SculptClient {
     private static JSONObject review(JSONObject a) throws Exception {
         String views = a.optString("views","front right three_quarter").trim();
         String[] list = views.split("\\s+");
+        check(new HashSet<>(Arrays.asList(list)).size()==list.length,"Duplicate view");
         check(list.length<=3,"Choose up to three views");
         for (String item:list) check(VIEWS.contains(item),"Unknown view "+item);
         int size = a.optInt("size",384);
         check(size>=256 && size<=512,"Size must be 256..512");
         JSONObject args=new JSONObject().put("views",views).put("size",size);
+        for(String field:List.of("neutral","sheet")) if(a.has(field))args.put(field,a.getBoolean(field));
         if (a.has("center") || a.has("radius")) {
             check(a.has("center") && a.has("radius") && a.getDouble("radius")>0,"Supply center and radius");
             args.put("center",a.getString("center")).put("radius",a.getDouble("radius"));
@@ -138,7 +185,11 @@ final class SculptClient {
         JSONObject params = new JSONObject().put("name",step.getString("tool"))
             .put("arguments",step.has("args") ? step.getJSONObject("args") : new JSONObject());
         if (step.has("expected_part_id")) params.put("expected_part_id",step.getLong("expected_part_id"));
+        if(expected!=null)params.put("expected_version",expected);
+        long sent=System.nanoTime();
         JSONObject result = rpc(t,"tools/call",params);
+        structured=result.optJSONObject("structuredContent");
+        if(structured!=null)structured.put("rpc_ms",(System.nanoTime()-sent)/1000000);
         JSONArray content = result.getJSONArray("content");
         StringBuilder message = new StringBuilder();
         int prior=images.length();
@@ -155,10 +206,15 @@ final class SculptClient {
             } else throw new IOException("Unexpected content");
         }
         check(Boolean.FALSE.equals(result.opt("isError")),"Tool failed: "+message);
+        if(expected!=null) {
+            check(structured!=null && structured.optBoolean("ok") && !structured.optString("version").isEmpty(),
+                "Missing version confirmation. Inspect status.");
+            expected=structured.getString("version");
+        }
         check(content.length()>0,"Empty result");
         if ("viewport_multiview".equals(step.getString("tool")) && !params.getJSONObject("arguments").has("recent")) {
             String views = params.getJSONObject("arguments").optString("views","front right three_quarter");
-            check(images.length()-prior==views.trim().split("\\s+").length,"Missing review image");
+            check(images.length()-prior==(params.getJSONObject("arguments").optBoolean("sheet")?1:views.trim().split("\\s+").length),"Missing review image");
         }
         return message.toString().trim();
     }
@@ -170,6 +226,8 @@ final class SculptClient {
     synchronized String run(String name,JSONObject a,Transport t) throws Exception {
         JSONArray images = new JSONArray();
         JSONObject report = new JSONObject();
+        expected=null;
+        writing=false;
         try {
             connect(t,"sculpt_status".equals(name));
             switch(name) {
@@ -191,6 +249,10 @@ final class SculptClient {
                 case "sculpt_status": {
                     JSONObject context = new JSONObject(execute(t,new JSONObject().put("tool","sculpt_context")
                         .put("args",new JSONObject().put("offset",a.optInt("offset",0))),images));
+                    if(a.optBoolean("compact")){
+                        context.remove("parts");context.remove("references");context.remove("history");
+                    }
+                    if(unreadable)context.put("journal_error","Cannot read local operation log. Edits blocked.");
                     return response(true,context.put("last_batch",last).put("last_recovery",recovered).toString(),images);
                 }
                 case "sculpt_review": {
@@ -203,31 +265,51 @@ final class SculptClient {
             }
             String key = a.getString("batch_id");
             check(key.matches("[A-Za-z0-9._-]{1,64}"),"Invalid batch_id");
-            check(!recent.contains(key),"Duplicate batch_id. Inspect sculpt_status and sculpt_review.");
+            check(!unreadable,"Operation journal unreadable");
+            String signature=digest(a);
+            JSONObject prior=recent.get(key);
+            if(prior!=null){
+                check(signature.equals(prior.optString("digest")),"Conflicting batch_id");
+                return response(false,new JSONObject().put("duplicate",true).put("progress",prior)
+                    .put("next","Already submitted. Read progress and request sculpt_review only.").toString(),images);
+            }
+            if(a.has("expected_version")){
+                expected=a.getString("expected_version");
+                check(expected.matches("[a-zA-Z0-9._-]{1,100}"),"Invalid expected_version");
+            }
             JSONArray steps = a.getJSONArray("steps");
             check(steps.length()>0 && steps.length()<=12,"Expected 1..12 steps");
             String mode=a.optString("capture","review");
             check(Set.of("review","compare","progress").contains(mode),"Invalid capture mode");
             boolean compare=!mode.equals("review");
-            if (compare && !a.has("views")) a.put("views","front");
+            if (compare && !a.has("views")) a=new JSONObject(a.toString()).put("views","front");
             JSONObject capture = review(a);
             if (compare) check(VIEWS.contains(capture.getJSONObject("args").getString("views")),"Choose one view for comparison");
             load(t);
             check(catalog.containsKey("viewport_multiview"),"Final review unavailable. Refresh sculpt_help.");
             boolean checkpoint=a.optBoolean("checkpoint");
+            boolean inspect=false;
             for (int i=0;i<steps.length();i++) {
                 JSONObject step=steps.getJSONObject(i);
                 validate(step);
                 String tool=step.getString("tool");
+                inspect=Set.of("frame_pick","sculpt_sections").contains(tool);
+                if(inspect||tool.equals("sculpt_stage")||tool.equals("sculpt_trial"))
+                    check(steps.length()==1&&!compare,"Inspect, resolve trials and change stages separately");
+                if(tool.equals("sculpt_trial")&&"begin".equals(step.getJSONObject("args").optString("action")))checkpoint=true;
+                if(Set.of("sculpt_move","sculpt_merge_copy","sculpt_lid").contains(tool))
+                    check(expected!=null,"Use expected_version from sculpt_status.review");
                 check(!tool.equals("project_timelapse"),"Use sculpt_timelapse explicitly");
                 if (tool.contains("merge") || tool.contains("remesh") || tool.contains("boolean") ||
                     tool.equals("part_delete") || tool.equals("sculpt_stage")) checkpoint=true;
             }
             if (checkpoint) check(catalog.containsKey("sculpt_checkpoint"),"Checkpoint unavailable");
-            recent.add(key);
-            if (recent.size()>128) recent.remove(recent.iterator().next());
             recovered = null;
-            last = new JSONObject().put("batch_id",key).put("completed",0);
+            last = new JSONObject().put("batch_id",key).put("digest",signature).put("completed",0)
+                .put("start_version",expected).put("started_ms",System.currentTimeMillis());
+            recent.put(key,last);
+            if (recent.size()>128) recent.remove(recent.keySet().iterator().next());
+            writing=true;
             JSONArray results = new JSONArray();
             report.put("progress",last).put("results",results);
             if (compare) {
@@ -247,24 +329,30 @@ final class SculptClient {
                 check(System.nanoTime()-start<70000000000L,"Batch deadline");
                 long before = System.nanoTime();
                 // Intermediate images are replaced by the final review.
-                String text = execute(t,step,new JSONArray());
-                last.put("completed",i+1);
+                String text = execute(t,step,inspect?images:new JSONArray());
+                last.put("completed",i+1).put("version",expected).put("phase","confirmed");
+                persist();
                 if (mode.equals("progress") && i+1==steps.length()/2) {
                     last.put("phase","midpoint");
                     report.put("after_step_"+(i+1),execute(t,capture,images));
                 }
-                results.put(new JSONObject().put("tool",step.getString("tool")).put("ms",(System.nanoTime()-before)/1000000)
+                results.put(new JSONObject().put("state",structured).put("tool",step.getString("tool")).put("ms",(System.nanoTime()-before)/1000000)
                     .put("text",text.length()>3000?text.substring(0,3000)+" [truncated]":text));
             }
-            last.put("phase","review").put("tool","viewport_multiview");
-            report.put("review",execute(t,capture,images));
-            last.put("phase","done");
+            if(!inspect){
+                last.put("phase","review").put("tool","viewport_multiview");
+                report.put("review",execute(t,capture,images));
+            }
+            last.put("phase","done").put("finished",true).put("finished_ms",System.currentTimeMillis());
+            persist();
             return response(true,report.toString(),images);
         } catch(Exception failure) {
             String reason = failure instanceof IOException ? failure.getMessage() : failure.getClass().getSimpleName();
             if (report.has("progress")) {
                 last.put("stopped",true);
-                if (pendingId!=null) last.put("uncertain_rpc",pendingId);
+                if (pendingId!=null) last.put("uncertain_rpc",pendingId).put("unknown",true);
+                else last.put("finished",true);
+                try { persist(); } catch(Exception e) { unreadable=true;report.put("journal_error",true); }
             }
             report.put("error",reason==null?"Failed":reason.substring(0,Math.min(500,reason.length())))
                 .put("next","Check sculpt_status and the scene before continuing. Never replay an uncertain edit.");

@@ -39,6 +39,12 @@ jobs:
           mkdir -p /tmp/mcp-tests
           javac -d /tmp/mcp-tests app/src/main/java/dev/local/mcpagent/ShellRecovery.java tests/ShellRecoveryTest.java
           java -cp /tmp/mcp-tests dev.local.mcpagent.ShellRecoveryTest
+      - name: Test SculptForge version guards, review sheets and crash recovery
+        run: |
+          curl -fsSL --retry 3 https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar -o /tmp/json.jar
+          echo "3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed  /tmp/json.jar" | sha256sum -c -
+          javac -cp /tmp/json.jar -d /tmp/mcp-tests app/src/main/java/dev/local/mcpagent/SculptClient.java tests/SculptClientTest.java
+          java -cp /tmp/mcp-tests:/tmp/json.jar dev.local.mcpagent.SculptClientTest
       - name: Test Go bridge
         run: go test -mod=readonly ./mobilebridge
       - name: Cache Android Go bridge

@@ -228,6 +228,7 @@ public final class TunnelService extends Service implements Bridge {
     @Override public IBinder onBind(Intent i){return null;}
     @Override public void onCreate(){
         super.onCreate();instance=this;
+        sculpt.attach(getNoBackupFilesDir());
         NotificationChannel c=new NotificationChannel(CHANNEL,"ADB / MCP session",NotificationManager.IMPORTANCE_LOW);
         getSystemService(NotificationManager.class).createNotificationChannel(c);
     }
