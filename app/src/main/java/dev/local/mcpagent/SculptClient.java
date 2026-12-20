@@ -132,7 +132,7 @@ final class SculptClient {
     // Intents are discovery only. Never infer a mutating command from a vague request.
     private static final String[] ROUTES={
         "@observe sculpt_context reference_list reference_compare viewport_multiview",
-        "@inspect frame_pick surface_pick surface_contact sculpt_sections uv_sheet view_closeup",
+        "@inspect frame_pick surface_pick surface_contact sculpt_sections uv_sheet view_closeup view_turntable",
         "@create part_append sculpt_loft reference_add reference_set reference_calibrate reference_hull sculpt_lid tube_from_curve",
         "@reshape sculpt_pin sculpt_handles sculpt_move surface_fit transform deform_relax",
         "@sculpt stroke stroke_reference stroke_sequence brush_create brush_save brush_load brush_use brush_set_alpha",

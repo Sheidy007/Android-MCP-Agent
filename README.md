@@ -179,3 +179,5 @@ Use sculpt_review with watch=true, wait_ms=3000 and timing=true. After the first
 On sculpt_status only, start_if_closed=true allows one explicit activity launch if the provider reports that its listener is unavailable. Android may defer the activity until unlock. No lock settings are changed and no edit is replayed.
 
 Build 39 aligns the 15 advertised task groups with executable commands. The legacy @rig lookup remains available through sculpt_help.
+
+Build 40 adds inspect → view_turntable. On SculptForge mcp.18+, use passes=true with yaw and elevation for color, clay and active wireframe under one camera. For topology diagnostics use validate → mesh_check with quality=true.
