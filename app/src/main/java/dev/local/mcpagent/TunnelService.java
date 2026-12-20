@@ -498,12 +498,35 @@ public final class TunnelService extends Service implements Bridge {
             LocalShellClient worker=localShell;
             if(!allowShell)return fail("Full ADB access required");
             if(worker==null||!worker.isAlive())return fail("Activate local shell for SculptForge tools");
+            ActivityManager.MemoryInfo memory=new ActivityManager.MemoryInfo();
+            getSystemService(ActivityManager.class).getMemoryInfo(memory);
+            int thermal=getSystemService(PowerManager.class).getCurrentThermalStatus();
+            boolean scaled=memory.lowMemory && (name.equals("sculpt_batch")||name.equals("sculpt_review"))
+                && !a.has("recent") && a.optInt("size",384)>256;
+            if(scaled)a.put("size",256);
             String result=sculpt.run(name,a,(method,line)->{
                 if(!uiAllowed()||!allowShell||worker!=localShell||Thread.currentThread().isInterrupted())
                     throw new IOException("Session changed, locked or interrupted");
                 return worker.sculpt(method,line);
             });
             if(!uiAllowed()||worker!=localShell)return fail("Session changed. Check scene before continuing.");
+            if(name.equals("sculpt_status")||scaled){
+                JSONObject envelope=new JSONObject(result);
+                if(envelope.optBoolean("ok")){
+                    String message=envelope.getString("message");
+                    String hint="Low memory: reduced review to 256 px per tile";
+                    if(name.equals("sculpt_review")) {
+                        if(message.startsWith("{"))message=new JSONObject(message).put("quality",hint).toString();
+                        else message=hint+" "+message;
+                    } else {
+                        JSONObject data=new JSONObject(message);
+                        data.put("available_memory_mb",memory.availMem/(1024*1024)).put("thermal_status",thermal);
+                        if(scaled)data.put("quality",hint);
+                        message=data.toString();
+                    }
+                    result=envelope.put("message",message).toString();
+                }
+            }
             return result;
         }
         if(!allowInput&&!Set.of("get_screen","get_ui_tree","list_apps","ui_snapshot","ui_observe","ui_batch","ui_capture","get_node_screen","get_screen_sequence").contains(name))return fail("Input not authorized for this session");

@@ -16,7 +16,10 @@ final class SculptClient {
     private File journal;
     private boolean unreadable, writing;
     private JSONObject structured;
-    private String expected, deliveredVersion;
+    private String expected, deliveredVersion, inspectedStatus;
+    private boolean requiresInspection(){
+        return journal!=null && last!=null && last.optBoolean("unknown") && !last.optBoolean("inspected");
+    }
     private final Set<String> delivered=new TreeSet<>();
     private static final Set<String> REQUIRED=Set.of("front","left","right","top","bottom","back","three_quarter");
 
@@ -283,13 +286,23 @@ final class SculptClient {
                     if(a.optBoolean("compact")){
                         context.remove("parts");context.remove("references");context.remove("history");
                     }
+                    if(requiresInspection()){
+                        inspectedStatus=review==null?"":review.optString("version");
+                        context.put("next","Uncertain edit. Inspect current sculpt_review before any further batch.");
+                    }
                     if(unreadable)context.put("journal_error","Cannot read local operation log. Edits blocked.");
                     return response(true,context.put("last_batch",last).put("last_recovery",recovered).toString(),images);
                 }
                 case "sculpt_review": {
                     JSONObject request=review(a);
                     if (a.has("recent")) request.put("args",new JSONObject().put("recent",a.getInt("recent")));
-                    return response(true,execute(t,request,images),images);
+                    String result=execute(t,request,images);
+                    if(requiresInspection() && inspectedStatus!=null && !a.has("recent") &&
+                        inspectedStatus.equals(structured==null?"":structured.optString("version"))){
+                        last.put("inspected",true).put("finished",true);
+                        persist();
+                    }
+                    return response(true,result,images);
                 }
                 case "sculpt_batch": break;
                 default: throw new IOException("Unknown SculptForge operation");
@@ -304,6 +317,8 @@ final class SculptClient {
                 return response(false,new JSONObject().put("duplicate",true).put("progress",prior)
                     .put("next","Already submitted. Read progress and request sculpt_review only.").toString(),images);
             }
+            check(!requiresInspection(),"Uncertain edit. Call sculpt_status then sculpt_review. Never replay the edit.");
+            inspectedStatus=null;
             if(a.has("expected_version")){
                 expected=a.getString("expected_version");
                 check(expected.matches("[a-zA-Z0-9._-]{1,100}"),"Invalid expected_version");

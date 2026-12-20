@@ -139,12 +139,13 @@ func (s *Session) Run(tunnelID,apiKey,organizationID string,bridge Bridge) error
 	if bridge==nil || s.ctx.Err()!=nil {return errors.New("session canceled or bridge unavailable")}
 	if !tunnelIDPattern.MatchString(tunnelID) { return errors.New("TUNNEL:invalid_id") }
 	if strings.TrimSpace(apiKey)=="" { return errors.New("TUNNEL:missing_key") }
-	server:=mcp.NewServer(&mcp.Implementation{Name:"android-mcp-agent",Version:"0.4.2"},nil)
+	server:=mcp.NewServer(&mcp.Implementation{Name:"android-mcp-agent",Version:"0.7.0"},nil)
 	var calls sync.Mutex
 	for _,spec:=range tools{
 		spec:=spec
 		server.AddTool(&mcp.Tool{
 			Name:spec.name,Description:spec.description,InputSchema:json.RawMessage(spec.schema),
+			OutputSchema:sculptOutput(spec.name),
 			Annotations:&mcp.ToolAnnotations{ReadOnlyHint:spec.readOnly},
 		},func(ctx context.Context,req *mcp.CallToolRequest)(*mcp.CallToolResult,error){
 			calls.Lock();defer calls.Unlock()
@@ -181,7 +182,9 @@ func (s *Session) Run(tunnelID,apiKey,organizationID string,bridge Bridge) error
                     content=append(content,&mcp.ImageContent{Data:image,MIMEType:frame.MIME})
                 }
             }
-			return &mcp.CallToolResult{Content:content},nil
+			data,ok:=sculptResult(spec.name,r.Message)
+            if !ok{return failed("Malformed sculpt result. Inspect status and review, never resend the edit."),nil}
+            return &mcp.CallToolResult{Content:content,StructuredContent:data},nil
 		})
 	}
 	st,tt:=mcp.NewInMemoryTransports()

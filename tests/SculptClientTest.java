@@ -129,6 +129,10 @@ public final class SculptClientTest {
         bridge.state="pending";
         check(restart.run("sculpt_status",new JSONObject(),bridge).contains("confirmed"));
         check(restart.run("sculpt_batch",batch,bridge).contains("duplicate") && bridge.calls==3);
+        batch.put("batch_id","different");
+        check(restart.run("sculpt_batch",batch,bridge).contains("Uncertain edit") && bridge.calls==3);
+        check(new JSONObject(restart.run("sculpt_review",new JSONObject(),bridge)).getBoolean("ok"));
+        check(new JSONObject(restart.run("sculpt_status",new JSONObject(),bridge)).getString("message").contains("inspected"));
         System.out.println("SculptClientTest passed");
     }
 }

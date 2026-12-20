@@ -26,3 +26,21 @@ func TestSculptTools(t *testing.T) {
 		}
 	}
 }
+
+func TestSculptResult(t *testing.T) {
+	for _, tc := range []struct {
+		name, message string
+		ok            bool
+	}{
+		{"sculpt_status", `{"active_id":7}`, true},
+		{"sculpt_status", `{"active_id":"7"}`, false},
+		{"sculpt_review", "Historical frames", true},
+		{"sculpt_batch", `{"progress":{},"results":[{"state":{"version":"v1"}}]}`, true},
+		{"sculpt_batch", `{"progress":{},"results":[]}`, false},
+		{"sculpt_batch", `null`, false},
+	} {
+		if _, ok := sculptResult(tc.name, tc.message); ok != tc.ok {
+			t.Fatal(tc)
+		}
+	}
+}
