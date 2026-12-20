@@ -12,9 +12,9 @@ final class AmbientBackground extends Drawable {
         float w=b.width(),h=b.height();
         if(w<=0||h<=0)return;
         upper=new RadialGradient(w*.74f,h*.04f,w*1.08f,
-            new int[]{0xff32234e,0xff211b38,0x0010131b},new float[]{0f,.36f,1f},Shader.TileMode.CLAMP);
+            new int[]{0xff273957,0xff182740,0x0010131b},new float[]{0f,.36f,1f},Shader.TileMode.CLAMP);
         side=new RadialGradient(-w*.18f,h*.35f,w*.95f,
-            new int[]{0x863a2d68,0x342a2350,0x0010131b},new float[]{0f,.43f,1f},Shader.TileMode.CLAMP);
+            new int[]{0x70326366,0x28142d4d,0x0010131b},new float[]{0f,.43f,1f},Shader.TileMode.CLAMP);
         lower=new RadialGradient(w*.92f,h*.93f,w*.95f,
             new int[]{0x432c2549,0x1b242039,0x0010131b},new float[]{0f,.4f,1f},Shader.TileMode.CLAMP);
     }
@@ -24,7 +24,7 @@ final class AmbientBackground extends Drawable {
     @Override public void draw(Canvas c){
         Rect b=getBounds();int save=c.save();
         c.translate(b.left,b.top);c.clipRect(0,0,b.width(),b.height());
-        c.drawColor(0xff101119);
+        c.drawColor(0xff0b1019);
         layer(c,upper,b.width(),b.height());layer(c,side,b.width(),b.height());layer(c,lower,b.width(),b.height());
         paint.setShader(null);c.restoreToCount(save);
     }

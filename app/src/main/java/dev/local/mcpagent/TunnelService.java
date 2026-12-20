@@ -140,7 +140,7 @@ public final class TunnelService extends Service implements Bridge {
             main.post(this::refreshNote);
         }
     }
-    private synchronized boolean localAlive(){
+    private boolean localAlive(){
         LocalShellClient c=localShell;boolean alive=c!=null&&c.isAlive();
         if(active&&c!=null&&!alive&&"активен".equals(localStatus))
             localStatus=localRecovery.enabled()?"Ожидание автовосстановления":"процесс завершён";
@@ -217,7 +217,9 @@ public final class TunnelService extends Service implements Bridge {
     private volatile boolean workerDisabled=false;
     private boolean workerReady=false;
     private final Handler main=new Handler(Looper.getMainLooper());
-    private final ScheduledExecutorService commands=Executors.newSingleThreadScheduledExecutor();
+    private final ScheduledThreadPoolExecutor commands=new ScheduledThreadPoolExecutor(1);
+    private final ExecutorService diagnostics=Executors.newSingleThreadExecutor();
+    private final Semaphore pendingCalls=new Semaphore(8);
     private PowerManager.WakeLock wakeLock;
     private volatile long lastAdbAttempt=0;
     private static final long ADB_RETRY_MS=15000, FAST_ADB_RETRY_MS=2000;
@@ -227,7 +229,7 @@ public final class TunnelService extends Service implements Bridge {
     private static final int ID=42;
     @Override public IBinder onBind(Intent i){return null;}
     @Override public void onCreate(){
-        super.onCreate();instance=this;
+        super.onCreate();instance=this;commands.setRemoveOnCancelPolicy(true);
         sculpt.attach(getNoBackupFilesDir());
         NotificationChannel c=new NotificationChannel(CHANNEL,"ADB / MCP session",NotificationManager.IMPORTANCE_LOW);
         getSystemService(NotificationManager.class).createNotificationChannel(c);
@@ -288,7 +290,7 @@ public final class TunnelService extends Service implements Bridge {
         active=true;running=true;status=restore?"Восстановление сессии":"Подключение";
         if(startAll)localRecovery.enable();else localRecovery.disable();
         localStarting=startAll;localStatus=startAll?"Подключение ADB":restore?"требуется ручная активация":"не запущен (только MCP)";
-        startForeground(ID,note(status));
+        try{startForeground(ID,note(status));}catch(RuntimeException e){end("Android отклонил запуск сервиса");return START_NOT_STICKY;}
         try{
             wakeLock=getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"AndroidMCP:ActiveSession");
             wakeLock.setReferenceCounted(false);wakeLock.acquire();
@@ -402,7 +404,7 @@ public final class TunnelService extends Service implements Bridge {
         unregisterScreenRecovery();
         main.removeCallbacksAndMessages(null);
         Session s=session;if(s!=null)s.stop();
-        closeLocal();closeFastUi();commands.shutdownNow();tunnel.shutdownNow();releaseWakeLock();
+        closeLocal();closeFastUi();commands.shutdownNow();diagnostics.shutdownNow();tunnel.shutdownNow();releaseWakeLock();
         super.onDestroy();
     }
     @Override public void state(String value){
@@ -440,12 +442,17 @@ public final class TunnelService extends Service implements Bridge {
     private final SculptClient sculpt = new SculptClient();
     @Override public String call(String name,String args){
         if(!active)return fail("Session stopped");
+        boolean diagnostic=name.equals("device_info")||name.equals("agent_info")||name.equals("system_status");
+        if(!diagnostic&&!pendingCalls.tryAcquire())return fail("Busy; command was not submitted");
+        try{return dispatch(name,args,diagnostic);}finally{if(!diagnostic)pendingCalls.release();}
+    }
+    private String dispatch(String name,String args,boolean diagnostic){
         Future<String> f;
         // Record the worker at dispatch, not at queue submission or timeout.
         // A queued call must not kill another call's worker or a new activation.
         java.util.concurrent.atomic.AtomicReference<LocalShellClient> dispatchedLocal=new java.util.concurrent.atomic.AtomicReference<>();
-        try {f=commands.submit(()->{
-            dispatchedLocal.set(localShell);
+        try {f=(diagnostic?diagnostics:commands).submit(()->{
+            if(!diagnostic)dispatchedLocal.set(localShell);
             if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
             return execute(name,new JSONObject(args));
         });}
@@ -469,11 +476,11 @@ public final class TunnelService extends Service implements Bridge {
         if(name.equals("agent_info"))return ok(new AdbOperations(this,null).agentInfo().toString());
         if(name.equals("system_status"))return ok(systemStatus().toString());
         if(name.equals("app_info"))return ok(appInfo(a.getString("package")).toString());
-        LocalAdb adb=LocalAdb.get();
         if(name.equals("device_info")){
-            boolean connected=adb.isConnected();
+            Boolean sample=AdbStatus.snapshot();
+            boolean connected=Boolean.TRUE.equals(sample);
             PowerManager pm=getSystemService(PowerManager.class);
-            return ok(Build.MANUFACTURER+" "+Build.MODEL+"; Android "+Build.VERSION.RELEASE+"; ADB "+(connected?"connected":"disconnected")
+            return ok(Build.MANUFACTURER+" "+Build.MODEL+"; Android "+Build.VERSION.RELEASE+"; ADB "+(sample==null?"checking":connected?"connected":"disconnected")
                 +"; input="+allowInput+"; shell="+allowShell+"; wake_lock="+(wakeLock!=null&&wakeLock.isHeld())
                 +"; battery_exempt="+pm.isIgnoringBatteryOptimizations(getPackageName())+"; foreground_session="+active
                 +"; local_shell="+localAlive()+"; local_starting="+localStarting+"; local_status="+localStatus
@@ -481,6 +488,7 @@ public final class TunnelService extends Service implements Bridge {
                 +"; local_auto_recovery="+localRecovery.enabled()+"; local_retry_ms="+localRecovery.remaining(SystemClock.elapsedRealtime())
                 +"; transport="+(localAlive()?"binder":connected?"adb":"none"));
         }
+        LocalAdb adb=LocalAdb.get();
         if(!localAlive()&&!ensureAdb(adb))return fail(localRecovery.enabled()?"Local shell recovery pending; ADB unavailable. Enable wireless debugging and restore paired ADB.":"Local shell inactive; ADB disconnected. Activate locally with Wi-Fi.");
         if(name.startsWith("adb_")){
             if(!allowShell)return fail("Enable Full ADB access on the phone and reconnect");

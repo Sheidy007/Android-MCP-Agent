@@ -139,8 +139,9 @@ func (s *Session) Run(tunnelID,apiKey,organizationID string,bridge Bridge) error
 	if bridge==nil || s.ctx.Err()!=nil {return errors.New("session canceled or bridge unavailable")}
 	if !tunnelIDPattern.MatchString(tunnelID) { return errors.New("TUNNEL:invalid_id") }
 	if strings.TrimSpace(apiKey)=="" { return errors.New("TUNNEL:missing_key") }
-	server:=mcp.NewServer(&mcp.Implementation{Name:"android-mcp-agent",Version:"0.7.0"},nil)
-	var calls sync.Mutex
+	server:=mcp.NewServer(&mcp.Implementation{Name:"android-mcp-agent",Version:"0.8.0"},nil)
+	calls:=make(chan struct{},1)
+	diagnostics:=make(chan struct{},2)
 	for _,spec:=range tools{
 		spec:=spec
 		server.AddTool(&mcp.Tool{
@@ -148,7 +149,18 @@ func (s *Session) Run(tunnelID,apiKey,organizationID string,bridge Bridge) error
 			OutputSchema:sculptOutput(spec.name),
 			Annotations:&mcp.ToolAnnotations{ReadOnlyHint:spec.readOnly},
 		},func(ctx context.Context,req *mcp.CallToolRequest)(*mcp.CallToolResult,error){
-			calls.Lock();defer calls.Unlock()
+			if spec.name=="device_info"||spec.name=="system_status"||spec.name=="agent_info" {
+				select {
+				case diagnostics<-struct{}{}: defer func(){<-diagnostics}()
+				default: return failed("Diagnostics busy"),nil
+				}
+			}else{
+				select {
+				case calls<-struct{}{}: defer func(){<-calls}()
+				case <-ctx.Done(): return failed("Canceled before dispatch"),nil
+				case <-s.ctx.Done(): return failed("Session stopped"),nil
+				}
+			}
 			if ctx.Err()!=nil||s.ctx.Err()!=nil{return failed("session inactive"),nil}
 			args:=req.Params.Arguments
 			if len(args)==0{args=json.RawMessage(`{}`)}

@@ -125,9 +125,21 @@ final class SculptClient {
         if (catalog.containsKey(query)) {
             JSONObject found=new JSONObject(catalog.get(query).toString());
             switch(query) {
+                case "part_detach" -> found.put("example","mode=island triangle=<frame_pick hit> preview=true")
+                    .put("effect","Read counts first. Commit with preview=false. Original hidden. Open borders are not capped.");
+                case "part_bisect" -> found.put("example","normal=1,0,0 point=0,0,0")
+                    .put("effect","Closed baked mesh only, before rig. Two capped halves. Check UVs.");
+                case "part_join_copy" -> found.put("example","ids=3 7")
+                    .put("effect","Include active ID. Originals hidden. No welding. Repack different textures only on request.");
+                case "skeleton_bind" -> found.put("example","joints=Base,-1,0,0,0,1|Lid,0,0,1,0,0.3")
+                    .put("effect","Bind active mesh. Attach another rigid part via source_id and rigid=Lid.");
+                case "skeleton_clip" -> found.put("example","action=key time=0.5")
+                    .put("effect","Record current pose. Sample by time. Reset to bind before export_glb rig=true.");
+                case "texture_map_import" -> found.put("example","channel=roughness component=g path=<staged ORM png>")
+                    .put("effect","Replace one base material channel. Dimensions must match.");
                 case "sculpt_move" -> found.put("example","pick_id from frame_pick, delta=0.01,0,0 radius=0.08 depth=0.04")
                     .put("effect","Smooth local displacement. Stale pick or delta longer than radius is refused.");
-                case "sculpt_stage" -> found.put("example","strict=true stage=1 goal=Lion note=Inspect skull")
+                case "sculpt_stage" -> found.put("example","strict=true stage=1 goal=Cabinet stages=dimensions|panels|hinges|delivery note=Inspect dimensions")
                     .put("effect","Advance only after seven neutral views. Submit receipt, worst, next_edit and verified separately.");
                 case "frame_pick" -> found.put("example","frame_id from sculpt_review, u=0.5 v=0.45 radius=0.05")
                     .put("effect","Preview only. Blocked if another part is in front. Isolate and review again.");
@@ -173,7 +185,7 @@ final class SculptClient {
             };
             check(valid,name+"."+key+" expects "+type);
         }
-        if (Set.of("stroke","stroke_screen","stroke_reference","stroke_sequence","surface_pick","mane_guide","sculpt_landmark","sculpt_move","sculpt_merge_copy","sculpt_lid","sculpt_card","frame_pick","sculpt_sections").contains(name))
+        if (Set.of("stroke","stroke_screen","stroke_reference","stroke_sequence","surface_pick","mane_guide","sculpt_landmark","sculpt_move","sculpt_merge_copy","sculpt_lid","sculpt_card","frame_pick","sculpt_sections","uv_sheet","texture_reference_image","view_turntable","view_closeup").contains(name))
             check(step.has("expected_part_id"),"Set expected_part_id from sculpt_status for "+name);
         if (step.has("expected_part_id"))
             check(step.get("expected_part_id") instanceof Number n && n.longValue()>0 &&
@@ -339,7 +351,7 @@ final class SculptClient {
                 JSONObject step=steps.getJSONObject(i);
                 validate(step);
                 String tool=step.getString("tool");
-                inspect=Set.of("frame_pick","sculpt_sections").contains(tool);
+                inspect=Set.of("frame_pick","sculpt_sections","uv_sheet","texture_reference_image","view_turntable","view_closeup").contains(tool);
                 if(inspect||tool.equals("sculpt_stage")||tool.equals("sculpt_trial"))
                     check(steps.length()==1&&!compare,"Inspect, resolve trials and change stages separately");
                 if(tool.equals("sculpt_stage") && step.has("args") && step.getJSONObject("args").has("receipt"))
@@ -349,6 +361,12 @@ final class SculptClient {
                 if(Set.of("mane_guide","sculpt_landmark","sculpt_move","sculpt_merge_copy","sculpt_lid").contains(tool))
                     check(expected!=null,"Use expected_version from sculpt_status.review");
                 check(!tool.equals("project_timelapse"),"Use sculpt_timelapse explicitly");
+                if(Set.of("part_detach","part_bisect","part_join_copy","skeleton_bind","skeleton_weight","skeleton_pose","skeleton_reset","skeleton_clip","texture_map_import","texture_import","face_shapes_generate").contains(tool)){
+                    check(expected!=null&&step.has("expected_part_id"),"Use expected_version and expected_part_id for part, rig or texture edits");
+                }
+                if(tool.startsWith("part_split")||tool.equals("part_bisect")||tool.equals("part_join_copy")||
+                    (tool.equals("part_detach")&&step.has("args")&&!step.getJSONObject("args").optBoolean("preview",true)))checkpoint=true;
+                if(Set.of("skeleton_bind","texture_import","face_shapes_generate","uv_auto","uv_unwrap","mesh_fix").contains(tool))checkpoint=true;
                 if (tool.equals("mane_guide") || tool.contains("merge") || tool.contains("remesh") || tool.contains("boolean") ||
                     tool.equals("part_delete") || tool.equals("sculpt_stage")) checkpoint=true;
             }

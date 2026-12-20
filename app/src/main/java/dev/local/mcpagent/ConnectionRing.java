@@ -9,7 +9,7 @@ import android.view.animation.LinearInterpolator;
 /** Decorative indicator; status text remains in accessible native views. */
 final class ConnectionRing extends View {
     static final int OFF=0, STARTING=1, READY=2, DEGRADED=3;
-    private static final int GREEN=0xff63dda2, PURPLE=0xffb5a1ff, AMBER=0xffe7bd83, GRAY=0xff747687;
+    private static final int GREEN=0xff63e4bf, PURPLE=0xffb4c6ff, AMBER=0xffe7bd83, GRAY=0xff747687;
     private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF circle=new RectF();
     private final Matrix rotation=new Matrix();
@@ -18,6 +18,7 @@ final class ConnectionRing extends View {
     private Shader sweep;
     private int state=OFF;
     private float phase=0;
+    boolean iconOnly;
     private boolean foreground;
     private float cx,cy,radius;
     ConnectionRing(Context context){
@@ -41,7 +42,7 @@ final class ConnectionRing extends View {
     }
     private void updateAnimation(){
         boolean run=foreground&&isAttachedToWindow()&&isShown()&&
-            (state==READY||state==STARTING)&&ValueAnimator.areAnimatorsEnabled();
+            state==STARTING&&ValueAnimator.areAnimatorsEnabled();
         if(run){if(!animator.isStarted())animator.start();}
         else{if(animator.isStarted())animator.cancel();phase=0;invalidate();}
     }
@@ -56,7 +57,7 @@ final class ConnectionRing extends View {
         super.onDraw(c);if(radius<=0)return;
         int tint=color();
         paint.setShader(null);paint.setStyle(Paint.Style.FILL);
-        paint.setColor(0xb0191b27);c.drawCircle(cx,cy,radius-dp(3),paint);
+        paint.setColor(0xd0101928);c.drawCircle(cx,cy,radius-dp(3),paint);
         paint.setStyle(Paint.Style.STROKE);paint.setStrokeCap(Paint.Cap.ROUND);
         paint.setStrokeWidth(dp(1.5f));paint.setColor(alpha(tint,state==OFF?100:85));c.drawOval(circle,paint);
         if(state==READY||state==STARTING){
@@ -70,7 +71,14 @@ final class ConnectionRing extends View {
         }else{
             paint.setColor(alpha(tint,state==DEGRADED?185:120));paint.setStrokeWidth(dp(2));c.drawOval(circle,paint);
         }
-        float iconY=cy-dp(40),iconR=dp(15);
+        paint.setStrokeWidth(dp(2));paint.setColor(alpha(tint,state==READY?180:90));
+        int ticks=c.save();
+        for(int i=0;i<48;i++){
+            c.drawLine(cx,cy-radius-dp(6),cx,cy-radius-dp(i%4==0?10:7),paint);
+            c.rotate(7.5f,cx,cy);
+        }
+        c.restoreToCount(ticks);
+        float iconY=iconOnly?cy:cy-dp(38),iconR=dp(iconOnly?25:17);
         paint.setStyle(Paint.Style.FILL);paint.setColor(alpha(tint,22));c.drawCircle(cx,iconY,iconR,paint);
         paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(dp(1.6f));paint.setColor(tint);c.drawCircle(cx,iconY,iconR,paint);
         paint.setStrokeWidth(dp(2));

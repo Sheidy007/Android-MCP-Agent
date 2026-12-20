@@ -17,11 +17,11 @@ import android.widget.*;
 import java.util.concurrent.*;
 
 public final class MainActivity extends Activity {
-    // Flat, opaque graphite surfaces on a diffuse violet background.
-    private static final int BG=0xff101119, SURFACE=0xff1d1e2b, HIGH=0xff272838,
-        FIELD=0xff161722, INK=0xfff0eff7, MUTED=0xffb3b3c5, PRIMARY=0xffbba8ff,
-        ON_PRIMARY=0xff221744, SECONDARY=0xff302b48, LINE=0xff38394b, GREEN=0xff63dda2,
-        ERROR=0xffffb4ab, OFF=0xff8e90a3;
+    // Flat, opaque graphite surfaces on a diffuse indigo background.
+    private static final int BG=0xff0b1019, SURFACE=0xff171f2e, HIGH=0xff242e42,
+        FIELD=0xff101724, INK=0xfff4f7ff, MUTED=0xffb6c3d8, PRIMARY=0xffb4c6ff,
+        ON_PRIMARY=0xff102957, SECONDARY=0xff233554, LINE=0xff344155, GREEN=0xff63e4bf,
+        ERROR=0xffffb4ab, OFF=0xff97a9c2;
     private static final ExecutorService io=Executors.newSingleThreadExecutor();
     private final Handler main=new Handler(Looper.getMainLooper());
     private LinearLayout root,advanced,manual,config,adbDetails;
@@ -56,9 +56,11 @@ public final class MainActivity extends Activity {
         mark.setScaleType(ImageView.ScaleType.FIT_CENTER);mark.setContentDescription("Android MCP");
         top.addView(mark,new LinearLayout.LayoutParams(dp(42),dp(42)));
         LinearLayout titles=vertical();LinearLayout.LayoutParams titleParams=new LinearLayout.LayoutParams(0,-2,1);titleParams.leftMargin=dp(14);
-        titles.addView(text("Android MCP",23,INK,true));titles.addView(text("Local device agent",12,MUTED,false));
-        top.addView(titles,titleParams);TextView ver=text("0.4.2",11,MUTED,false);
-        ver.setPadding(dp(9),dp(5),dp(9),dp(5));ver.setBackground(shape(SURFACE,10,LINE));top.addView(ver);root.addView(top);
+        titles.addView(text("Android MCP",23,INK,true));titles.addView(text("Агент устройства",12,MUTED,false));
+        top.addView(titles,titleParams);String version="";
+        try{version=getPackageManager().getPackageInfo(getPackageName(),0).versionName;}catch(Exception ignored){}
+        TextView ver=text(version,12,PRIMARY,true);
+        ver.setPadding(dp(9),dp(5),dp(9),dp(5));ver.setBackground(shape(SECONDARY,20,0));top.addView(ver);root.addView(top);
         space(root,12);
 
         LinearLayout hero=vertical();root.addView(hero,new LinearLayout.LayoutParams(-1,-2));
@@ -66,14 +68,17 @@ public final class MainActivity extends Activity {
         ring=new ConnectionRing(this);
         ringFrame.addView(ring,new FrameLayout.LayoutParams(dp(208),dp(208),Gravity.CENTER));
         LinearLayout ringCopy=vertical();ringCopy.setGravity(Gravity.CENTER);
-        headline=text("Не подключено",18,INK,true);headline.setGravity(Gravity.CENTER);
+        headline=text("Не подключено",18,INK,true);headline.setGravity(Gravity.CENTER);headline.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         ringCopy.addView(headline,new LinearLayout.LayoutParams(-1,-2));
         space(ringCopy,4);
         ringDetail=text("Готов к запуску",12,MUTED,false);ringDetail.setGravity(Gravity.CENTER);
         ringCopy.addView(ringDetail,new LinearLayout.LayoutParams(-1,-2));
-        ringCopy.setTranslationY(dp(21));ringFrame.addView(ringCopy,new FrameLayout.LayoutParams(dp(166),-2,Gravity.CENTER));
+        boolean stacked=getResources().getConfiguration().fontScale>1.16f||getResources().getConfiguration().screenWidthDp<320;
+        if(!stacked){ringCopy.setTranslationY(dp(20));ringFrame.addView(ringCopy,new FrameLayout.LayoutParams(dp(172),-2,Gravity.CENTER));}
+        else ring.iconOnly=true;
         hero.addView(ringFrame,new LinearLayout.LayoutParams(-1,dp(214)));
-        space(hero,8);
+        if(stacked)hero.addView(ringCopy);
+        space(hero,12);
         LinearLayout statusRow=new LinearLayout(this);
         adbState=statusTile("ADB",statusRow);
         statusRow.addView(new Space(this),new LinearLayout.LayoutParams(dp(8),1));
@@ -81,20 +86,20 @@ public final class MainActivity extends Activity {
         statusRow.addView(new Space(this),new LinearLayout.LayoutParams(dp(8),1));
         shellState=statusTile("Shell",statusRow);hero.addView(statusRow);
         space(hero,12);primary=action("Подключить всё",PRIMARY,ON_PRIMARY,this::primaryAction);
-        hero.addView(primary,new LinearLayout.LayoutParams(-1,dp(52)));
+        primary.setMinHeight(dp(56));primary.setTextSize(17);hero.addView(primary,new LinearLayout.LayoutParams(-1,-2));
         space(hero,8);summary=text("",12,MUTED,false);summary.setGravity(Gravity.CENTER);hero.addView(summary);
 
-        space(root,12);adbDetails=fold(root,"ADB и локальный shell",false);
+        space(root,24);section(root,"Управление");adbDetails=fold(root,"ADB и локальный shell",false);
         autoAdb=toggle(adbDetails,"Автоматический поиск порта ADB",LocalStore.prefs().getBoolean("adb_auto",true));
         autoAdb.setOnCheckedChangeListener((v,checked)->{
             LocalStore.prefs().edit().putBoolean("adb_auto",checked).apply();
             update();
         });
         adbButton=action("Найти и подключить ADB",SECONDARY,PRIMARY,()->connectAdb(true));
-        adbDetails.addView(adbButton,new LinearLayout.LayoutParams(-1,dp(50)));
+        adbDetails.addView(adbButton,new LinearLayout.LayoutParams(-1,-2));
         space(adbDetails,8);
         localButton=action("Активировать локальный shell",SECONDARY,PRIMARY,this::activateLocal);
-        adbDetails.addView(localButton,new LinearLayout.LayoutParams(-1,dp(50)));
+        adbDetails.addView(localButton,new LinearLayout.LayoutParams(-1,-2));
         space(adbDetails,8);adbDetails.addView(text("ADB активирует локальный shell. MCP передаёт команды через интернет. Shell работает с разрешениями текущей сессии. Без активного MCP shell не запускается.",12,MUTED,false));
 
         space(adbDetails,10);manual=fold(adbDetails,"Ручное подключение по порту",false);
@@ -106,7 +111,7 @@ public final class MainActivity extends Activity {
         if(last>0)port.setText(Integer.toString(last));
         space(manual,8);
         manualButton=action("Подключить по порту",SECONDARY,PRIMARY,()->connectAdb(false));
-        manual.addView(manualButton,new LinearLayout.LayoutParams(-1,dp(50)));
+        manual.addView(manualButton,new LinearLayout.LayoutParams(-1,-2));
         space(manual,6);manual.addView(text("Ручное подключение не требует отключать автопоиск.",12,MUTED,false));
 
         space(adbDetails,10);advanced=fold(adbDetails,"Первичное сопряжение: порт и код",false);
@@ -119,7 +124,7 @@ public final class MainActivity extends Activity {
 
         space(root,12);config=fold(root,"OpenAI и разрешения",LocalStore.get("tunnel_id","").isEmpty());
         mcpButton=action("Подключить только MCP",SECONDARY,PRIMARY,this::mcpOnlyAction);
-        config.addView(mcpButton,new LinearLayout.LayoutParams(-1,dp(50)));
+        config.addView(mcpButton,new LinearLayout.LayoutParams(-1,-2));
         space(config,8);config.addView(text("Запускает туннель без автоматического подключения ADB и shell. STOP завершает текущую MCP-сессию и связанный локальный shell.",12,MUTED,false));
         space(config,12);
         fieldLabel(config,"Tunnel ID");tunnelId=field(config,"tunnel_…",false);tunnelId.setText(LocalStore.get("tunnel_id",""));
@@ -140,15 +145,20 @@ public final class MainActivity extends Activity {
         input=toggle(config,"Управление экраном",LocalStore.prefs().getBoolean("input_enabled",true));
         fullAdb=toggle(config,"Полный ADB-доступ",LocalStore.prefs().getBoolean("full_adb",false));
         config.addView(text("Shell, файлы и установка APK. Разрешение действует до остановки MCP, без запросов на каждую команду.",12,MUTED,false));
-        try{if(remember.isChecked())key.setText(LocalStore.getSecret("runtime_key"));}catch(Exception e){localMessage="Введи API Key заново.";}
-        space(config,10);addButton(config,"Сохранить настройки",SECONDARY,PRIMARY,()->saveSettings(true));
+        if(remember.isChecked())io.execute(()->{
+            try{
+                String secret=LocalStore.getSecret("runtime_key");
+                main.post(()->{if(!isDestroyed()&&remember.isChecked()&&key.length()==0&&!key.hasFocus())key.setText(secret);});
+            }catch(Exception e){main.post(()->localMessage="Введи API Key заново.");}
+        });
+        space(config,10);addButton(config,"Сохранить настройки",SECONDARY,PRIMARY,()->saveSettings(true,false));
         saved=text("",12,MUTED,false);config.addView(saved);
 
         space(root,12);LinearLayout powerCard=fold(root,"Работа в фоне",false);
         powerCard.addView(text("Активная MCP-сессия удерживает процессор, восстанавливает туннель, ADB и ранее активированный локальный shell в текущей сессии. Повышает расход батареи. STOP прекращает работу. После завершения процесса, принудительной остановки или перезагрузки shell активируется вручную.",13,MUTED,false));
         space(powerCard,10);addButton(powerCard,"Настройки энергосбережения",SECONDARY,PRIMARY,()->{
             try{startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));}
-            catch(Exception e){startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,android.net.Uri.parse("package:"+getPackageName())));}
+            catch(Exception e){try{startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,android.net.Uri.parse("package:"+getPackageName())));}catch(Exception ignored){toast("Открой настройки батареи вручную");}}
         });
         space(root,12);LinearLayout diagCard=fold(root,"Диагностика",false);
         diagnostic=text("Готово к подключению",13,INK,false);diagnostic.setTextIsSelectable(true);diagCard.addView(diagnostic);
@@ -161,7 +171,8 @@ public final class MainActivity extends Activity {
     @Override protected void onStart(){super.onStart();ring.setForeground(true);main.removeCallbacks(refresh);main.post(refresh);}
     @Override protected void onStop(){ring.setForeground(false);main.removeCallbacks(refresh);super.onStop();}
     private void update(){
-        if(!busy){try{adbConnected=LocalAdb.get().isConnected();}catch(Exception|LinkageError e){adbConnected=false;}}
+        Boolean sample=AdbStatus.snapshot();
+        if(!busy)adbConnected=Boolean.TRUE.equals(sample);
         boolean local=TunnelService.localReady();
         boolean starting=TunnelService.localStarting;
         boolean running=TunnelService.running;
@@ -176,13 +187,13 @@ public final class MainActivity extends Activity {
             online?"Shell не активен":TunnelService.ready?"Нет локального доступа":adbConnected?"MCP остановлен":"Готов к запуску";
         setLabel(headline,title);setLabel(ringDetail,hint);
         headline.setTextColor(INK);
-        setLabel(adbState,adbConnected?"● В сети":"○ Нет связи");adbState.setTextColor(adbConnected?GREEN:MUTED);
+        setLabel(adbState,sample==null?"Проверка":adbConnected?"● В сети":"○ Нет связи");adbState.setTextColor(adbConnected?GREEN:MUTED);
         setLabel(tunnelState,TunnelService.ready?"● В сети":running?"◌ Запуск":"○ Стоп");
         tunnelState.setTextColor(TunnelService.ready?GREEN:MUTED);
         setLabel(shellState,local?"● Активен":starting?"◌ Запуск":"○ Неактивен");
         shellState.setTextColor(local?GREEN:starting?PRIMARY:MUTED);
         String detail;
-        if(local)detail=adbConnected?"Binder активен · ADB доступен":"Binder активен · ADB отключён";
+        if(local)detail=sample==null?"Binder активен · проверка ADB":adbConnected?"Binder активен · ADB доступен":"Binder активен · ADB отключён";
         else if(starting)detail=TunnelService.localStatus;
         else if(running)detail="Shell: "+TunnelService.localStatus+". "+(adbConnected?"Транспорт ADB.":"Нет локального транспорта.");
         else detail="ADB, локальный shell и MCP";
@@ -191,9 +202,9 @@ public final class MainActivity extends Activity {
         setLabel(summary,detail);
         setLabel(primary,running?"Остановить всё":busy?"Подключение…":"Подключить всё");
         primary.setEnabled(running||!busy);
-        primary.setTextColor(running?INK:ON_PRIMARY);
+        primary.setTextColor(running?ERROR:ON_PRIMARY);
         if(primary.getTag()==null||!primary.getTag().equals(running)){
-            primary.setTag(running);primary.setBackground(buttonBackground(running?HIGH:PRIMARY));
+            primary.setTag(running);primary.setBackground(buttonBackground(running?0xff412930:PRIMARY));
         }
         setLabel(mcpButton,running?"Остановить MCP":"Подключить только MCP");
         mcpButton.setEnabled(running||!busy);
@@ -204,8 +215,8 @@ public final class MainActivity extends Activity {
             if(current>0&&!port.hasFocus()&&!port.getText().toString().equals(Integer.toString(current)))port.setText(Integer.toString(current));
         }
         localButton.setEnabled(!busy&&!starting&&!local&&running);
-        localButton.setText(local?"Локальный shell активен":starting?"Активация…":running?"Активировать локальный shell":"Запусти MCP или всё");
-        diagnostic.setText("ADB: "+(adbConnected?"подключён":"не подключён")+"\nLocal IPC: "+(local?"активен":TunnelService.localStatus)+"\nТранспорт: "+(local?"Binder":adbConnected?"ADB":"нет")+"\nMCP: "+TunnelService.status+(localMessage.isEmpty()?"":"\n"+localMessage));
+        setLabel(localButton,local?"Локальный shell активен":starting?"Активация…":running?"Активировать локальный shell":"Запусти MCP или всё");
+        setLabel(diagnostic,"ADB: "+(sample==null?"проверка":adbConnected?"подключён":"не подключён")+"\nLocal IPC: "+(local?"активен":TunnelService.localStatus)+"\nТранспорт: "+(local?"Binder":adbConnected?"ADB":"нет")+"\nMCP: "+TunnelService.status+(localMessage.isEmpty()?"":"\n"+localMessage));
     }
     private static void setLabel(TextView view,String value){
         if(!android.text.TextUtils.equals(view.getText(),value))view.setText(value);
@@ -226,30 +237,42 @@ public final class MainActivity extends Activity {
     }
     private void primaryAction(){
         if(TunnelService.running){stopSession(true);return;}
-        if(busy||PairingService.running||!saveSettings(false)||!notifications())return;
-        startTunnel(true);
+        if(busy||PairingService.running||!notifications())return;
+        saveSettings(false,true);
     }
     private void mcpOnlyAction(){
         if(TunnelService.running){stopSession(false);return;}
-        if(busy||PairingService.running||!saveSettings(false)||!notifications())return;
-        startTunnel(false);
+        if(busy||PairingService.running||!notifications())return;
+        saveSettings(false,false);
     }
     private void stopSession(boolean all){
         localMessage="";
-        startService(new Intent(this,TunnelService.class).setAction(TunnelService.STOP).putExtra("disconnect_adb",all));
+        try{startService(new Intent(this,TunnelService.class).setAction(TunnelService.STOP).putExtra("disconnect_adb",all));}catch(RuntimeException e){localMessage="Ошибка остановки сервиса";}
         update();
     }
-    private boolean saveSettings(boolean notify){
+    private void saveSettings(boolean notify,boolean all){
+        if(busy)return;
         String id=value(tunnelId),secret=value(key);
-        if(!id.matches("tunnel_([a-z0-9]{4}_)?[a-z0-9]{32}")){expand(config,"OpenAI и разрешения");toast("Вставь полный Tunnel ID");return false;}
-        if(secret.isEmpty()){expand(config,"OpenAI и разрешения");toast("Введи API Key");return false;}
-        try{
-            LocalStore.putSecret("runtime_key",remember.isChecked()?secret:"");
-            LocalStore.prefs().edit().putString("tunnel_id",id).remove("organization")
-                .putBoolean("remember",remember.isChecked()).putBoolean("input_enabled",input.isChecked()).putBoolean("full_adb",fullAdb.isChecked()).apply();
-            saved.setText(remember.isChecked()?"Настройки сохранены":"API Key не сохраняется");
-            if(notify)toast("Настройки сохранены");return true;
-        }catch(Exception e){toast("Ошибка сохранения настроек");return false;}
+        if(!id.matches("tunnel_([a-z0-9]{4}_)?[a-z0-9]{32}")){expand(config,"OpenAI и разрешения");toast("Вставь полный Tunnel ID");return;}
+        if(secret.isEmpty()){expand(config,"OpenAI и разрешения");toast("Введи API Key");return;}
+        boolean keep=remember.isChecked(),control=input.isChecked(),shell=fullAdb.isChecked();
+        busy=true;update();
+        io.execute(()->{
+            try{
+                LocalStore.putSecret("runtime_key",keep?secret:"");
+                LocalStore.prefs().edit().putString("tunnel_id",id).remove("organization")
+                    .putBoolean("remember",keep).putBoolean("input_enabled",control).putBoolean("full_adb",shell).apply();
+                main.post(()->{
+                    if(isDestroyed()||isFinishing())return;
+                    busy=false;update();
+                    if(!id.equals(value(tunnelId))||!secret.equals(value(key))||keep!=remember.isChecked()||
+                       control!=input.isChecked()||shell!=fullAdb.isChecked()){toast("Параметры изменились. Сохрани ещё раз.");return;}
+                    saved.setText(keep?"Настройки сохранены":"API Key не сохраняется");
+                    if(notify)toast("Настройки сохранены");
+                    else if(hasWindowFocus()&&!PairingService.running)startTunnel(all);
+                });
+            }catch(Exception e){main.post(()->{if(!isDestroyed()){busy=false;update();toast("Ошибка сохранения настроек");}});}
+        });
     }
     private void startTunnel(boolean all){
         if(TunnelService.running)return;
@@ -308,24 +331,27 @@ public final class MainActivity extends Activity {
     private void expand(LinearLayout body,String label){
         body.setVisibility(View.VISIBLE);
         TextView header=(TextView)((LinearLayout)body.getParent()).getChildAt(0);
-        header.setCompoundDrawablesWithIntrinsicBounds(null,null,new Chevron(this,true),null);
+        header.setCompoundDrawablesWithIntrinsicBounds(header.getCompoundDrawables()[0],null,new Chevron(this,true),null);
         header.setContentDescription(label+", развёрнуто");
     }
     private LinearLayout fold(LinearLayout parent,String label,boolean expanded){
-        LinearLayout card=panel(parent,14,SURFACE,6);
-        card.setBackground(shape(SURFACE,14,LINE));
+        LinearLayout card=panel(parent,22,SURFACE,5);
+        card.setBackground(shape(SURFACE,20,0));
         LinearLayout body=vertical();body.setPadding(dp(9),dp(6),dp(9),dp(8));
         TextView header=action(label,SURFACE,INK,()->{
             boolean open=body.getVisibility()!=View.VISIBLE;
             body.setVisibility(open?View.VISIBLE:View.GONE);
             TextView h=(TextView)card.getChildAt(0);
-            h.setCompoundDrawablesWithIntrinsicBounds(null,null,new Chevron(this,open),null);
+            h.setCompoundDrawablesWithIntrinsicBounds(h.getCompoundDrawables()[0],null,new Chevron(this,open),null);
             h.setContentDescription(label+(open?", развёрнуто":", свёрнуто"));
         });
         header.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);header.setTextSize(15);header.setCompoundDrawablePadding(dp(8));
-        header.setCompoundDrawablesWithIntrinsicBounds(null,null,new Chevron(this,expanded),null);
+        int kind=label.startsWith("ADB")?0:label.startsWith("OpenAI")?1:label.startsWith("Работа")?2:3;
+        header.setCompoundDrawablePadding(dp(14));
+        header.setCompoundDrawablesWithIntrinsicBounds(parent==root?new SectionIcon(this,kind):null,null,new Chevron(this,expanded),null);
+        header.setMinHeight(dp(54));
         header.setContentDescription(label+(expanded?", развёрнуто":", свёрнуто"));
-        card.addView(header,new LinearLayout.LayoutParams(-1,dp(48)));
+        card.addView(header,new LinearLayout.LayoutParams(-1,-2));
         card.addView(body);body.setVisibility(expanded?View.VISIBLE:View.GONE);
         return body;
     }
@@ -350,10 +376,10 @@ public final class MainActivity extends Activity {
         @Override public int getOpacity(){return android.graphics.PixelFormat.TRANSLUCENT;}
     }
     private TextView statusTile(String label,LinearLayout row){
-        LinearLayout tile=vertical();tile.setPadding(dp(11),dp(13),dp(5),dp(12));tile.setBackground(shape(SURFACE,14,LINE));
+        LinearLayout tile=vertical();tile.setGravity(Gravity.CENTER);tile.setPadding(dp(4),dp(14),dp(4),dp(14));tile.setBackground(shape(SURFACE,20,0));
         row.addView(tile,new LinearLayout.LayoutParams(0,-2,1));
-        tile.addView(text(label,13,INK,true));space(tile,6);
-        TextView result=text("○ Нет связи",12,MUTED,false);tile.addView(result);return result;
+        tile.addView(text(label,14,INK,true));space(tile,5);
+        TextView result=text("○ Нет связи",12,MUTED,false);result.setGravity(Gravity.CENTER);tile.addView(result);return result;
     }
     private TextView action(String s,int bg,int fg,Runnable run){
         TextView v=text(s,15,fg,true);v.setGravity(Gravity.CENTER);v.setMinHeight(dp(48));v.setPadding(dp(12),dp(8),dp(12),dp(8));
@@ -361,21 +387,24 @@ public final class MainActivity extends Activity {
         v.setClickable(true);v.setFocusable(true);v.setOnClickListener(x->run.run());return v;
     }
     private RippleDrawable buttonBackground(int bg){
-        return new RippleDrawable(ColorStateList.valueOf(0x24c7b7ff),shape(bg,13,0),shape(0xffffffff,13,0));
+        return new RippleDrawable(ColorStateList.valueOf(0x24c7b7ff),shape(bg,24,0),shape(0xffffffff,24,0));
     }
-    private void addButton(LinearLayout l,String s,int bg,int fg,Runnable r){l.addView(action(s,bg,fg,r),new LinearLayout.LayoutParams(-1,dp(50)));}
+    private void addButton(LinearLayout l,String s,int bg,int fg,Runnable r){l.addView(action(s,bg,fg,r),new LinearLayout.LayoutParams(-1,-2));}
     private void fieldLabel(LinearLayout l,String s){TextView t=text(s,13,MUTED,true);t.setPadding(0,0,0,dp(7));l.addView(t);}
     private EditText makeField(String hint,boolean secret){
-        EditText e=new EditText(this);e.setSingleLine(true);e.setTextSize(15);e.setTextColor(INK);e.setHintTextColor(OFF);e.setHint(hint);
+        EditText e=new EditText(this);e.setMinHeight(dp(54));e.setSingleLine(true);e.setTextSize(15);e.setTextColor(INK);e.setHintTextColor(OFF);e.setHint(hint);
         e.setPadding(dp(14),dp(10),dp(14),dp(10));e.setBackground(shape(FIELD,14,LINE));
         e.setInputType(InputType.TYPE_CLASS_TEXT|(secret?InputType.TYPE_TEXT_VARIATION_PASSWORD:InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS));
         if(secret){e.setSaveEnabled(false);e.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);}
         e.setOnFocusChangeListener((v,hasFocus)->e.setBackground(shape(FIELD,14,hasFocus?PRIMARY:LINE)));
         return e;
     }
-    private EditText field(LinearLayout l,String hint,boolean secret){EditText e=makeField(hint,secret);l.addView(e,new LinearLayout.LayoutParams(-1,dp(54)));return e;}
+    private EditText field(LinearLayout l,String hint,boolean secret){EditText e=makeField(hint,secret);l.addView(e,new LinearLayout.LayoutParams(-1,-2));return e;}
     private Switch toggle(LinearLayout l,String s,boolean enabled){
-        Switch v=new Switch(this);v.setText(s);v.setTextSize(14);v.setTextColor(INK);v.setMinHeight(dp(48));v.setChecked(enabled);
+        Switch v=new Switch(this);v.setText(s);v.setTextSize(14);v.setTextColor(INK);v.setMinHeight(dp(52));v.setSwitchPadding(dp(14));v.setChecked(enabled);
+        int[][] states={{android.R.attr.state_checked},{}};
+        v.setThumbTintList(new ColorStateList(states,new int[]{PRIMARY,MUTED}));
+        v.setTrackTintList(new ColorStateList(states,new int[]{0xff526496,LINE}));
         l.addView(v,new LinearLayout.LayoutParams(-1,-2));return v;
     }
     private void toast(String s){Toast.makeText(this,s,Toast.LENGTH_LONG).show();}

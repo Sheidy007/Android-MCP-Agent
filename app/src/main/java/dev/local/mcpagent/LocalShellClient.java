@@ -99,7 +99,25 @@ final class LocalShellClient implements Closeable {
         JSONObject request=new JSONObject().put("op","sculpt").put("method",method).put("line",line);
         return new String(invoke(request,null,8*1024*1024),StandardCharsets.UTF_8);
     }
+    // Synchronous Binder.transact cannot be interrupted by Future.cancel.
+    // Isolate it and its Parcels from the command queue. Bound stranded workers.
+    private static final ThreadPoolExecutor ipc=new ThreadPoolExecutor(0,2,30,TimeUnit.SECONDS,
+        new SynchronousQueue<>(),r->new Thread(r,"MCP-IPC"));
     private byte[] invoke(JSONObject req,File source,int max)throws Exception{
+        Future<byte[]> call=ipc.submit(()->invokeBlocking(req,source,max));
+        try{
+            return call.get("ping".equals(req.optString("op"))?5:90,TimeUnit.SECONDS);
+        }catch(ExecutionException e){
+            if(e.getCause() instanceof Exception cause)throw cause;
+            throw new IOException("Local IPC failed",e.getCause());
+        }catch(InterruptedException|TimeoutException e){
+            call.cancel(true);
+            close();
+            throw e;
+        }
+    }
+    private byte[] invokeBlocking(JSONObject req,File source,int max)throws Exception{
+        if(Thread.interrupted())throw new InterruptedIOException("IPC cancelled");
         IBinder b=remote;if(!isAlive()||b==null)throw new IOException("Local shell is not active");
         ParcelFileDescriptor[] response=ParcelFileDescriptor.createPipe();
         ParcelFileDescriptor[] upload=null;
@@ -126,6 +144,7 @@ final class LocalShellClient implements Closeable {
             data.writeInterfaceToken(DESCRIPTOR);data.writeString(req.toString());
             data.writeInt(upload==null?0:1);if(upload!=null)upload[0].writeToParcel(data,0);
             response[1].writeToParcel(data,0);
+            if(closed||Thread.interrupted())throw new InterruptedIOException("IPC cancelled");
             if(!b.transact(CALL,data,reply,0))throw new IOException("Local IPC transaction rejected");
             // Release the client's copies of the worker endpoints and Parcel FDs
             // before waiting for EOF on the reader.

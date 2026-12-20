@@ -70,11 +70,13 @@ final class AdbOperations {
         String destination="shell,v2,raw:sh -c \"$(printf %s "+encoded+" | base64 -d)\"";
         if(destination.length()+1>adb.maxData())throw new IOException("Command exceeds negotiated ADB packet size");
         RawResult result=new RawResult();
-        AdbStream stream=adb.service(destination);
+        long budget=TimeUnit.SECONDS.toNanos(Math.max(1,Math.min(90,timeout)));
+        long started=System.nanoTime();
+        AdbStream stream=adb.service(destination,timeout);
         AtomicBoolean expired=new AtomicBoolean(false);
         ScheduledFuture<?> alarm=TIMER.schedule(()->{
             expired.set(true);try{stream.close();}catch(IOException ignored){}
-        },Math.max(1,Math.min(90,timeout)),TimeUnit.SECONDS);
+        },Math.max(1,budget-(System.nanoTime()-started)),TimeUnit.NANOSECONDS);
         try{
             byte[] eof={4,0,0,0,0};
             try{stream.write(eof,0,eof.length);stream.flush();}catch(IOException ignored){}

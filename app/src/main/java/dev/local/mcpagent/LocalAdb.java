@@ -26,7 +26,7 @@ import javax.security.auth.x500.X500Principal;
 
 /** Loopback-only ADB. The identity persists in encrypted local settings. */
 final class LocalAdb extends AbsAdbConnectionManager {
-    private static LocalAdb instance;
+    private static volatile LocalAdb instance;
     private final KeyPair identity;
     private final Certificate cert;
     static synchronized LocalAdb get() throws Exception {
@@ -35,7 +35,7 @@ final class LocalAdb extends AbsAdbConnectionManager {
     }
     static void disconnectExisting(){
         LocalAdb c;
-        synchronized(LocalAdb.class){c=instance;}
+        c=instance;
         if(c!=null)new Thread(()->{try{c.disconnect();}catch(Exception ignored){}},"ADB-stop").start();
     }
     private LocalAdb() throws Exception {
@@ -77,7 +77,7 @@ final class LocalAdb extends AbsAdbConnectionManager {
     byte[] readService(String service, int max) throws Exception {
         if (service.getBytes(StandardCharsets.UTF_8).length > 100)
             throw new IOException("ADB command too long for LibADB 3.1.1");
-        try (AdbStream stream = openStream(service); InputStream in = stream.openInputStream()) {
+        try (AdbStream stream = service(service); InputStream in = stream.openInputStream()) {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] buffer = new byte[8192];
             for (int n; (n = in.read(buffer)) != -1;) {
@@ -90,7 +90,10 @@ final class LocalAdb extends AbsAdbConnectionManager {
     String shell(String cmd) throws Exception {
         return new String(readService("shell:" + cmd, 128 * 1024), StandardCharsets.UTF_8).trim();
     }
-    AdbStream service(String destination)throws Exception{return openStream(destination);}
+    AdbStream service(String destination)throws Exception{return service(destination,8);}
+    AdbStream service(String destination,int seconds)throws Exception{
+        return TransportDeadline.open(1000L*Math.max(1,Math.min(8,seconds)),()->openStream(destination));
+    }
     int maxData()throws Exception{return getAdbConnection().getMaxData();}
     // Minimal RFC 5280 self-signed certificate using standard Java crypto.
     private static Certificate selfSigned(KeyPair pair) throws Exception {

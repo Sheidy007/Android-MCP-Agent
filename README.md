@@ -131,3 +131,11 @@ Inspect `sculpt_help` by exact name before changing a part.
 * Only when requested, sculpt_timelapse with seconds=15 publishes 450 frames.
   accepted_only excludes rejected and unresolved trial candidates. Set seconds=0
   and fps=1..30 for one output frame per included image.
+
+### 0.8.0 • connection recovery and editing
+
+The activity uses one background ADB status probe. A stale sample displays Проверка. A shell deadline includes opening the stream. Status tools can run alongside a long action. Binder calls are isolated on a bounded pool. A timeout means the outcome is unknown. Inspect the scene, app or file before any retry. The agent never retries an uncertain edit automatically.
+
+For SculptForge use sculpt_status and sculpt_help on the live phone. Start part_detach with preview=true. Use part_bisect before rigging and part_join_copy for selected IDs. Use expected_version and expected_part_id. Request uv_sheet or frame_pick as a single step to receive the actual image.
+
+Device regression checks after installing: observe an idle session, turn the screen off and on, restart wireless debugging while local shell is recovering, open the activity, request device_info during a long read-only command, then STOP. Verify the UI remains responsive, no previous operation is repeated, and no worker starts after STOP.
