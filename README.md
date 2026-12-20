@@ -147,3 +147,11 @@ Open the intended project before locking. Start a Full ADB session with Connect 
 ### 0.8.6 • Low-bandwidth previews
 
 Use sculpt_review with watch=true for repeated checks on the same view. Default is one 256px three-quarter view. With SculptForge mcp.3, unchanged versions return only a short status. Changing the angle, restarting the session or inspecting an uncertain edit forces a real image. This is request-based, not a continuous video connection. Omit watch to force a refresh. Use compact=true for sculpt_batch, sculpt_status and sculpt_review to reduce overhead. Specify views and size explicitly for detailed checks. Normal and strict reviews are still available.
+
+### 0.8.7 • Photo workflow with SculptForge mcp.9
+
+Use sculpt_help with query `@` to list task groups. Ask for `@create`, `@reshape` or another group to filter the live device catalog. Only exact tool names are executable. Refresh after upgrading SculptForge.
+
+Use sculpt_status compact=true for a quick summary, then a full status for pin coordinates, recent actions and reference metadata. Use sculpt_review with `{"references":"0 1","zoom":2,"u":0.5,"v":0.4}` to inspect two calibrated reference boards at one scene version. Crops do not count toward the seven full neutral views. For a single model view choose up to 1536 pixels within the transfer budget. For repeated low-cost checks use watch=true. This polls on demand. No background screen recording.
+
+Use a fresh batch_id and expected_version, and supply expected_part_id on surface and UV edits. Re-check status after an interruption. Use sculpt_brief to persist conclusions before handoff.

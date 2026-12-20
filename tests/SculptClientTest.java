@@ -26,9 +26,14 @@ public final class SculptClientTest {
             if (request.getString("method").equals("tools/list")) {
                 lists++;
                 JSONArray tools = new JSONArray();
-                for (String name:new String[]{"sculpt_context","stroke","bad","viewport_multiview"}) {
+                for (String name:new String[]{"sculpt_context","stroke","bad","viewport_multiview","reference_compare"}) {
                     JSONObject props = new JSONObject().put("radius",new JSONObject().put("type","number"));
                     if(name.equals("viewport_multiview"))props.put("if_version",new JSONObject().put("type","string"));
+                    if(name.equals("reference_compare")) {
+                        for(String field:new String[]{"size","index","zoom"})
+                            props.put(field,new JSONObject().put("type","number"));
+                        props.put("visual",new JSONObject().put("type","boolean"));
+                    }
                     tools.put(new JSONObject().put("name",name).put("inputSchema",new JSONObject().put("properties",props)));
                 }
                 result.put("tools",tools);
@@ -46,6 +51,10 @@ public final class SculptClientTest {
                     JSONObject args=params.getJSONObject("arguments");
                     if (args.getBoolean("status")) { polls++; message="saved Movies/SculptForge/test.mp4"; }
                     else { movies++; check(args.getInt("seconds")==15); message="running 1/450"; }
+                } else if(tool.equals("reference_compare")) {
+                    check(params.getJSONObject("arguments").getBoolean("visual"));
+                    result.put("structuredContent",new JSONObject().put("ok",true).put("version","v"+calls));
+                    content.put(new JSONObject().put("type","image").put("mimeType","image/png").put("data","YWJj"));
                 } else if (tool.equals("viewport_multiview")) {
                     if(!params.has("expected_version")){
                         result.put("structuredContent",new JSONObject().put("ok",true).put("version","v"+calls));
@@ -86,6 +95,12 @@ public final class SculptClientTest {
         check(new JSONObject(watcher.run("sculpt_review",watch,feed)).getJSONArray("images").length()==1);
         check(new JSONObject(watcher.run("sculpt_review",watch.put("views","right"),feed)).getJSONArray("images").length()==1);
         check(new JSONObject(watcher.run("sculpt_review",new JSONObject(),feed)).getJSONArray("images").length()==3);
+        check(watcher.run("sculpt_help",new JSONObject().put("query","@observe"),feed).contains("reference_compare"));
+        JSONObject boards=new JSONObject().put("references","0 1").put("zoom",2);
+        check(new JSONObject(watcher.run("sculpt_review",boards,feed)).getJSONArray("images").length()==2);
+        check(!new JSONObject(watcher.run("sculpt_review",boards.put("references","0 0"),feed)).getBoolean("ok"));
+        check(!new JSONObject(watcher.run("sculpt_review",new JSONObject().put("size",1536),feed)).getBoolean("ok"));
+        check(new JSONObject(watcher.run("sculpt_review",new JSONObject().put("size",1536).put("views","front"),feed)).getBoolean("ok"));
         SculptClient client = new SculptClient();
         Fake fake = new Fake();
         JSONObject edit = new JSONObject().put("tool","stroke").put("expected_part_id",7);

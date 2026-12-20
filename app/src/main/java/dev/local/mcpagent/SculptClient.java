@@ -129,14 +129,82 @@ final class SculptClient {
         catalog.putAll(live);
     }
 
+    // Intents are discovery only. Never infer a mutating command from a vague request.
+    private static final String[] ROUTES={
+        "@observe sculpt_context reference_list reference_compare viewport_multiview",
+        "@inspect frame_pick surface_pick sculpt_sections mesh_info",
+        "@create reference_add reference_calibrate reference_pair reference_hull part_primitive sculpt_loft",
+        "@reshape sculpt_pin sculpt_handles sculpt_move surface_fit transform",
+        "@sculpt stroke stroke_sequence stroke_reference brush_create brush_set_alpha sculpt_trial",
+        "@select part_list part_select part_solo mask_lasso mask_by_facegroup",
+        "@separate part_detach part_bisect part_split_groups part_split_masked",
+        "@combine part_join_copy sculpt_merge_copy curve_bridge part_boolean",
+        "@refine mesh_check mesh_fix remesh qremesh subdivide",
+        "@detail surface_pattern detail_pass layer_add layer_set_weight",
+        "@paint uv_auto uv_unwrap uv_sheet texture_views texture_project texture_import",
+        "@material material_recipe texture_channels texture_map_import mesh_maps",
+        "@rig skeleton_bind skeleton_weight skeleton_pose skeleton_clip face_shapes_generate",
+        "@checkpoint sculpt_brief sculpt_stage sculpt_checkpoint sculpt_trial save_project",
+        "@finish mesh_check uv_info view_turntable save_project export_glb project_timelapse"
+    };
+
+    private String boards(Transport t,JSONObject a,JSONArray images) throws Exception {
+        for(String k:List.of("views","recent","watch","center","radius","sheet","neutral"))
+            check(!a.has(k),"Omit "+k+" for photo boards");
+        String[] refs=a.getString("references").trim().split("\\s+");
+        check(refs.length<=3 && new HashSet<>(Arrays.asList(refs)).size()==refs.length,"Use 1..3 distinct indices");
+        int size=a.optInt("size",a.optBoolean("compact")?256:384);
+        check(size>=256 && size<=(refs.length==1?768:384),"Photo boards: 256..384, up to 768 for one");
+        load(t);
+        List<JSONObject> requests=new ArrayList<>();
+        for(String index:refs){
+            check(index.matches("0|[1-9][0-9]{0,5}"),"Invalid reference index");
+            JSONObject args=new JSONObject().put("index",Integer.parseInt(index)).put("visual",true).put("size",size);
+            for(String k:List.of("zoom","u","v","opacity"))if(a.has(k))args.put(k,a.get(k));
+            JSONObject step=new JSONObject().put("tool","reference_compare").put("args",args);
+            validate(step);
+            requests.add(step);
+        }
+        int bytes=0;
+        String version=null;
+        for(JSONObject step:requests){
+            int prior=images.length();
+            execute(t,step,images);
+            check(images.length()==prior+1 && structured!=null,"Missing photo board or version");
+            expected=structured.getString("version");
+            if(version==null)version=expected;
+            check(!expected.isEmpty()&&expected.equals(version),"Scene changed during comparison");
+            bytes+=images.getJSONObject(prior).getString("data").length();
+            check(bytes<=5000000,"Use smaller boards");
+        }
+        return response(true,new JSONObject().put("version",version).put("indices",a.getString("references"))
+            .put("panels","reference | clay | overlay").toString(),images);
+    }
+
     private String help(Transport t, JSONObject a) throws Exception {
         if (a.optBoolean("refresh")) catalog.clear();
         load(t);
         String query = a.getString("query").trim().toLowerCase(Locale.ROOT);
         check(!query.isEmpty(),"Give a tool name or substring");
+        if(query.startsWith("@")){
+            StringJoiner names=new StringJoiner(" ");
+            for(String line:ROUTES){
+                String[] keys=line.split(" ");
+                names.add(keys[0]);
+                if(!keys[0].equals(query))continue;
+                JSONArray hits=new JSONArray();
+                for(int i=1;i<keys.length;i++)if(catalog.containsKey(keys[i]))hits.put(keys[i]);
+                return hits.toString();
+            }
+            return names.toString();
+        }
         if (catalog.containsKey(query)) {
             JSONObject found=new JSONObject(catalog.get(query).toString());
             switch(query) {
+                case "sculpt_handles" -> found.put("example","moves=A,0.02,0,0,0.2,0.1|B,0,0.01,0,0.1,0.05");
+                case "sculpt_pin" -> found.put("example","label=A pick_id=<current frame_pick hit>");
+                case "reference_hull" -> found.put("example","indices=0 1 resolution=64. Calibrated Scene cutouts with alpha.");
+                case "texture_views" -> found.put("example","indices=0 1 size=1024. Inspect UVs and masks first.");
                 case "part_detach" -> found.put("example","mode=island triangle=<frame_pick hit> preview=true")
                     .put("effect","Read counts first. Commit with preview=false. Original hidden. Open borders are not capped.");
                 case "part_bisect" -> found.put("example","normal=1,0,0 point=0,0,0")
@@ -211,7 +279,7 @@ final class SculptClient {
         check(list.length<=3,"Choose up to three views");
         for (String item:list) check(VIEWS.contains(item),"Unknown view "+item);
         int size = a.optInt("size",a.optBoolean("compact")?256:384);
-        check(size>=256 && size<=512,"Size must be 256..512");
+        check(size>=256 && size<=(list.length==1?1536:512),"Size 256..512, up to 1536 for one view");
         JSONObject args=new JSONObject().put("views",views).put("size",size);
         for(String field:List.of("neutral","sheet")) if(a.has(field))args.put(field,a.getBoolean(field));
         if (a.has("center") || a.has("radius")) {
@@ -316,7 +384,10 @@ final class SculptClient {
                         review.put("missing_on_client",new JSONArray(missing));
                     }
                     if(a.optBoolean("compact")){
-                        context.remove("parts");context.remove("references");context.remove("history");
+                        JSONArray refs=context.optJSONArray("references");
+                        JSONObject pins=context.optJSONObject("pins");
+                        context.put("reference_count",refs==null?0:refs.length()).put("pin_count",pins==null?0:pins.length());
+                        for(String field:List.of("parts","references","pins","history","recent"))context.remove(field);
                     }
                     if(requiresInspection()){
                         inspectedStatus=review==null?"":review.optString("version");
@@ -326,6 +397,8 @@ final class SculptClient {
                     return response(true,context.put("last_batch",last).put("last_recovery",recovered).toString(),images);
                 }
                 case "sculpt_review": {
+                    if(a.has("references"))return boards(t,a,images);
+                    for(String field:List.of("zoom","u","v","opacity"))check(!a.has(field),"Supply references for "+field);
                     boolean watch=a.optBoolean("watch");
                     if(watch){
                         check(!a.has("recent"),"watch is for current previews only");
@@ -388,7 +461,7 @@ final class SculptClient {
                 JSONObject step=steps.getJSONObject(i);
                 validate(step);
                 String tool=step.getString("tool");
-                inspect=Set.of("frame_pick","sculpt_sections","uv_sheet","texture_reference_image","view_turntable","view_closeup").contains(tool);
+                inspect=Set.of("reference_compare","frame_pick","sculpt_sections","uv_sheet","texture_reference_image","view_turntable","view_closeup").contains(tool);
                 if(inspect||tool.equals("sculpt_stage")||tool.equals("sculpt_trial"))
                     check(steps.length()==1&&!compare,"Inspect, resolve trials and change stages separately");
                 if(tool.equals("sculpt_stage") && step.has("args") && step.getJSONObject("args").has("receipt"))
@@ -398,12 +471,13 @@ final class SculptClient {
                 if(Set.of("mane_guide","sculpt_landmark","sculpt_move","sculpt_merge_copy","sculpt_lid").contains(tool))
                     check(expected!=null,"Use expected_version from sculpt_status.review");
                 check(!tool.equals("project_timelapse"),"Use sculpt_timelapse explicitly");
-                if(Set.of("part_detach","part_bisect","part_join_copy","skeleton_bind","skeleton_weight","skeleton_pose","skeleton_reset","skeleton_clip","texture_map_import","texture_import","face_shapes_generate").contains(tool)){
+                if(tool.equals("reference_hull"))check(expected!=null,"Supply expected_version");
+                if(Set.of("sculpt_handles","sculpt_pin","surface_pattern","surface_fit","texture_views","part_detach","part_bisect","part_join_copy","skeleton_bind","skeleton_weight","skeleton_pose","skeleton_reset","skeleton_clip","texture_map_import","texture_import","face_shapes_generate").contains(tool)){
                     check(expected!=null&&step.has("expected_part_id"),"Use expected_version and expected_part_id for part, rig or texture edits");
                 }
                 if(tool.startsWith("part_split")||tool.equals("part_bisect")||tool.equals("part_join_copy")||
                     (tool.equals("part_detach")&&step.has("args")&&!step.getJSONObject("args").optBoolean("preview",true)))checkpoint=true;
-                if(Set.of("skeleton_bind","texture_import","face_shapes_generate","uv_auto","uv_unwrap","mesh_fix").contains(tool))checkpoint=true;
+                if(Set.of("texture_views","surface_fit","reference_hull","skeleton_bind","texture_import","face_shapes_generate","uv_auto","uv_unwrap","mesh_fix").contains(tool))checkpoint=true;
                 if (tool.equals("mane_guide") || tool.contains("merge") || tool.contains("remesh") || tool.contains("boolean") ||
                     tool.equals("part_delete") || tool.equals("sculpt_stage")) checkpoint=true;
             }
