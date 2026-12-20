@@ -131,6 +131,14 @@ public final class MainActivity extends Activity {
         space(adbDetails,8);addButton(adbDetails,"Настройки разработчика",HIGH,INK,this::openDeveloper);
 
         space(root,4);config=fold(root,"OpenAI и разрешения",LocalStore.get("tunnel_id","").isEmpty());
+        fieldLabel(config,"Настройка в браузере");
+        setupLink("Создать туннель","https://platform.openai.com/settings/organization/tunnels");
+        setupLink("Создать API-ключ","https://platform.openai.com/api-keys");
+        config.addView(text("Для создания туннеля нужны права Tunnels Read + Manage. Для ключа в приложении достаточно Tunnels Read + Use.",13,MUTED,false));
+        space(config,12);
+        setupLink("Подключить туннель в ChatGPT","https://chatgpt.com/plugins");
+        config.addView(text("После запуска MCP нажми «+» в ChatGPT, выбери Add custom MCP server, затем Connection → Tunnel и свой туннель.",13,MUTED,false));
+        space(config,16);
         mcpButton=action("Подключить только MCP",SECONDARY,PRIMARY,this::mcpOnlyAction);
         config.addView(mcpButton,new LinearLayout.LayoutParams(-1,-2));
         space(config,8);config.addView(text("Запускает туннель без автоматического подключения ADB и shell. STOP завершает текущую MCP-сессию и связанный локальный shell.",12,MUTED,false));
@@ -327,6 +335,42 @@ public final class MainActivity extends Activity {
                 final String result=msg;runOnUiThread(()->{if(isDestroyed())return;busy=false;localMessage=result;update();});
             });
         }catch(Exception e){toast("Проверь порт и 6 цифр");}
+    }
+    private void setupLink(String label,String url){
+        addButton(config,label+"  ↗",HIGH,PRIMARY,()->openSetupPage(url));
+        space(config,8);
+    }
+    private void openSetupPage(String url){
+        // Resolve a generic web destination first so ChatGPT app links cannot intercept setup.
+        try{
+            PackageManager pm=getPackageManager();
+            Intent probe=new Intent(Intent.ACTION_VIEW,android.net.Uri.parse("https://example.invalid/"))
+                .addCategory(Intent.CATEGORY_BROWSABLE);
+            android.content.pm.ResolveInfo preferred=pm.resolveActivity(probe,PackageManager.MATCH_DEFAULT_ONLY);
+            java.util.ArrayList<Intent> choices=new java.util.ArrayList<>();
+            java.util.HashSet<String> seen=new java.util.HashSet<>();
+            for(android.content.pm.ResolveInfo browser:pm.queryIntentActivities(probe,PackageManager.MATCH_DEFAULT_ONLY)){
+                if(!browser.handleAllWebDataURI||browser.activityInfo==null)continue;
+                String pkg=browser.activityInfo.packageName;
+                if(!seen.add(pkg))continue;
+                Intent page=new Intent(probe).setPackage(pkg).setData(android.net.Uri.parse(url));
+                if(preferred!=null&&preferred.activityInfo!=null&&pkg.equals(preferred.activityInfo.packageName)){
+                    startActivity(page);return;
+                }
+                choices.add(page);
+            }
+            if(choices.size()==1){startActivity(choices.get(0));return;}
+            if(!choices.isEmpty()){
+                Intent chooser=Intent.createChooser(choices.remove(0),"Открыть в браузере");
+                chooser.putExtra(Intent.EXTRA_INITIAL_INTENTS,choices.toArray(new Intent[0]));
+                startActivity(chooser);return;
+            }
+        }catch(RuntimeException ignored){}
+        new AlertDialog.Builder(this).setTitle("Не удалось открыть браузер").setMessage(url)
+            .setPositiveButton("Скопировать ссылку",(dialog,which)->{
+                getSystemService(android.content.ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Ссылка",url));
+                toast("Ссылка скопирована");
+            }).setNegativeButton("Закрыть",null).show();
     }
     private void openDeveloper(){try{startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));}catch(Exception e){toast("Открой параметры разработчика вручную");}}
     private int parsePort(EditText f){int p=Integer.parseInt(value(f));if(p<1||p>65535)throw new IllegalArgumentException();return p;}
