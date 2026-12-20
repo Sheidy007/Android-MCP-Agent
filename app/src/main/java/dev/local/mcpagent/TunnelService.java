@@ -436,6 +436,7 @@ public final class TunnelService extends Service implements Bridge {
             default->code.matches("http_[1-5][0-9]{2}")?"OpenAI HTTP "+code.substring(5):"Неизвестная ошибка SDK";
         };
     }
+    private final SculptClient sculpt = new SculptClient();
     @Override public String call(String name,String args){
         if(!active)return fail("Session stopped");
         Future<String> f;
@@ -449,7 +450,7 @@ public final class TunnelService extends Service implements Bridge {
         });}
         catch(RejectedExecutionException e){return fail("Session stopped");}
         int timeout=25;
-        if(name.equals("adb_install")||name.equals("adb_push")||name.equals("ui_batch")||name.equals("ui_snapshot")||name.equals("ui_observe"))timeout=90;
+        if(name.startsWith("sculpt_")||name.equals("adb_install")||name.equals("adb_push")||name.equals("ui_batch")||name.equals("ui_snapshot")||name.equals("ui_observe"))timeout=90;
         else if(name.equals("adb_shell")){try{timeout=Math.max(1,Math.min(90,new JSONObject(args).optInt("timeout_seconds",30)));}catch(Exception ignored){}}
         try{return f.get(timeout,TimeUnit.SECONDS);}
         catch(TimeoutException e){f.cancel(true);closeLocalIfSame(dispatchedLocal.get());if(name.startsWith("ui_")||name.equals("get_ui_tree"))closeFastUi();return fail("ADB operation timed out. Check result before retrying. The transport may recover automatically; the command is not replayed.");}
@@ -492,6 +493,18 @@ public final class TunnelService extends Service implements Bridge {
             }
         }
         if(getSystemService(KeyguardManager.class).isKeyguardLocked()||!getSystemService(PowerManager.class).isInteractive())return fail("Unlock and wake phone manually");
+        if(name.startsWith("sculpt_")){
+            LocalShellClient worker=localShell;
+            if(!allowShell)return fail("Full ADB access required");
+            if(worker==null||!worker.isAlive())return fail("Activate local shell for SculptForge tools");
+            String result=sculpt.run(name,a,(method,line)->{
+                if(!uiAllowed()||!allowShell||worker!=localShell||Thread.currentThread().isInterrupted())
+                    throw new IOException("Session changed, locked or interrupted");
+                return worker.sculpt(method,line);
+            });
+            if(!uiAllowed()||worker!=localShell)return fail("Session changed. Check scene before continuing.");
+            return result;
+        }
         if(!allowInput&&!Set.of("get_screen","get_ui_tree","list_apps","ui_snapshot","ui_observe","ui_batch","ui_capture","get_node_screen","get_screen_sequence").contains(name))return fail("Input not authorized for this session");
         if(name.equals("ui_batch")){
             JSONObject req=new JSONObject(a.toString()).put("read_only",!allowInput);

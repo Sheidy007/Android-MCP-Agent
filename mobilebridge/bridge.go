@@ -154,6 +154,7 @@ func (s *Session) Run(tunnelID,apiKey,organizationID string,bridge Bridge) error
 			limit:=4096
 			if spec.name=="adb_shell"||spec.name=="adb_install"{limit=16384}
 			if spec.name=="adb_push"{limit=1450000}
+			if spec.name=="sculpt_batch"{limit=64000}
 			if spec.name=="ui_batch"{limit=95000}
 			if len(args)>limit||!json.Valid(args){return failed("invalid arguments"),nil}
 			raw:=bridge.Call(spec.name,string(args))
@@ -169,11 +170,12 @@ func (s *Session) Run(tunnelID,apiKey,organizationID string,bridge Bridge) error
 				content=append(content,&mcp.ImageContent{Data:image,MIMEType:r.MIME})
 			}
             if len(r.Images)>0{
-                if spec.name!="get_screen_sequence"||len(r.Images)>3{return failed("invalid frame response"),nil}
+                mime,maxBytes:=frameLimits(spec.name)
+                if mime==""||len(r.Images)>3{return failed("invalid frame response"),nil}
                 total:=0
                 for _,frame:=range r.Images{
                     total+=len(frame.Data)
-                    if total>2_400_000||frame.MIME!="image/jpeg"{return failed("invalid frame payload"),nil}
+                    if len(frame.Data)==0||total>maxBytes||frame.MIME!=mime{return failed("invalid frame payload"),nil}
                     image,err:=base64.StdEncoding.DecodeString(frame.Data)
                     if err!=nil{return failed("invalid frame encoding"),nil}
                     content=append(content,&mcp.ImageContent{Data:image,MIMEType:frame.MIME})

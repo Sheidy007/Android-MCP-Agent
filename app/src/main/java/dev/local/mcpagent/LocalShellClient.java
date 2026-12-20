@@ -95,6 +95,10 @@ final class LocalShellClient implements Closeable {
     private static void closeFd(ParcelFileDescriptor p){
         if(p!=null)try{p.close();}catch(IOException ignored){}
     }
+    String sculpt(String method,String line)throws Exception{
+        JSONObject request=new JSONObject().put("op","sculpt").put("method",method).put("line",line);
+        return new String(invoke(request,null,8*1024*1024),StandardCharsets.UTF_8);
+    }
     private byte[] invoke(JSONObject req,File source,int max)throws Exception{
         IBinder b=remote;if(!isAlive()||b==null)throw new IOException("Local shell is not active");
         ParcelFileDescriptor[] response=ParcelFileDescriptor.createPipe();

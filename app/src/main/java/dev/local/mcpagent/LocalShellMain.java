@@ -51,25 +51,30 @@ public final class LocalShellMain {
         }catch(Throwable e){stop();}
     }
     private static Bundle deliver(String nonce,IBinder worker,int user)throws Exception{
+        Bundle b=new Bundle();
+        b.putBinder("worker",worker);
+        return providerCall(AUTHORITY,"attach",nonce,b,user);
+    }
+
+    private static Bundle providerCall(String authority,String method,String arg,Bundle b,int user)throws Exception{
         Class<?> am=Class.forName("android.app.IActivityManager");
         Object manager=Class.forName("android.app.ActivityManager").getMethod("getService").invoke(null);
         Object holder=am.getMethod("getContentProviderExternal",String.class,int.class,IBinder.class,String.class)
-            .invoke(manager,AUTHORITY,user,null,AUTHORITY);
+            .invoke(manager,authority,user,null,authority);
         if(holder==null)throw new IOException("Provider unavailable");
         try{
             Object provider=holder.getClass().getField("provider").get(holder);
             Class<?> type=Class.forName("android.content.IContentProvider");
-            Bundle b=new Bundle();b.putBinder("worker",worker);
             if(Build.VERSION.SDK_INT>=31){
                 AttributionSource source=new AttributionSource.Builder(2000).setPackageName("com.android.shell").build();
                 return (Bundle)type.getMethod("call",AttributionSource.class,String.class,String.class,String.class,Bundle.class)
-                    .invoke(provider,source,AUTHORITY,"attach",nonce,b);
+                    .invoke(provider,source,authority,method,arg,b);
             }
             return (Bundle)type.getMethod("call",String.class,String.class,String.class,String.class,String.class,Bundle.class)
-                .invoke(provider,"com.android.shell",null,AUTHORITY,"attach",nonce,b);
+                .invoke(provider,"com.android.shell",null,authority,method,arg,b);
         }finally{
-            try{am.getMethod("removeContentProviderExternalAsUser",String.class,IBinder.class,int.class).invoke(manager,AUTHORITY,null,user);}
-            catch(Exception e){try{am.getMethod("removeContentProviderExternal",String.class,IBinder.class).invoke(manager,AUTHORITY,null);}catch(Exception ignored){}}
+            try{am.getMethod("removeContentProviderExternalAsUser",String.class,IBinder.class,int.class).invoke(manager,authority,null,user);}
+            catch(Exception e){try{am.getMethod("removeContentProviderExternal",String.class,IBinder.class).invoke(manager,authority,null);}catch(Exception ignored){}}
         }
     }
     private static String path(JSONObject r)throws Exception{
@@ -117,6 +122,51 @@ public final class LocalShellMain {
             finally{Binder.restoreCallingIdentity(identity);}
             reply.writeNoException();reply.writeString(error);return true;
         }
+        private void sculpt(JSONObject req,OutputStream out)throws Exception{
+            if(!shell)throw new SecurityException("Full ADB access required");
+            String authority="org.sculptforge.app.adbbridge";
+            String method=req.getString("method");
+            Bundle options=new Bundle();
+            options.putBoolean("bulk",true);
+            if(method.equals("status")||method.equals("open")){
+                Bundle result=providerCall(authority,method,null,options,ownerUid/100000);
+                if(method.equals("status")&&result.getInt("sculptProtocol")!=1)
+                    throw new IOException("Update SculptForge ADB bridge");
+                String state=result.getBoolean("pending")?"pending":result.getString("status","error");
+                out.write(state.getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+            String line=req.getString("line");
+            String arg=null;
+            if(method.equals("exchange")){
+                String id=new JSONObject(line).optString("id","");
+                if(!id.isEmpty())options.putString("requestKey",id);
+                arg=java.util.Base64.getEncoder().encodeToString(line.getBytes(StandardCharsets.UTF_8));
+            }else if(method.equals("recover")&&!line.isEmpty()){
+                options.putString("requestKey",line);
+            }else throw new IOException("Unknown SculptForge operation");
+            long deadline=SystemClock.elapsedRealtime()+60000;
+            int bytes=0;
+            while(!stopping && SystemClock.elapsedRealtime()<deadline){
+                Bundle result=providerCall(authority,method,arg,options,ownerUid/100000);
+                // The request may already have executed. Only poll from this point.
+                method="poll";
+                arg=null;
+                String status=result.getString("status","");
+                if(status.equals("waiting"))continue;
+                if(!status.equals("data"))throw new IOException("SculptForge bridge: "+status);
+                byte[] chunk=java.util.Base64.getDecoder().decode(result.getString("data"));
+                bytes+=chunk.length;
+                // Drain even an oversized response so it cannot block every subsequent request.
+                if(bytes<=8*1024*1024)out.write(chunk);
+                if(result.getBoolean("complete")){
+                    if(bytes>8*1024*1024)throw new IOException("SculptForge reply exceeds 8 MiB");
+                    return;
+                }
+            }
+            throw new IOException("SculptForge reply pending; do not replay");
+        }
+
         private void execute(JSONObject req,ParcelFileDescriptor source,ParcelFileDescriptor target)throws Exception{
             if(stopping)throw new IOException("Session stopped");
             String op=req.getString("op");
@@ -124,6 +174,7 @@ public final class LocalShellMain {
             // in onTransact. No paths in the application sandbox are exposed.
             try(OutputStream out=new ParcelFileDescriptor.AutoCloseOutputStream(ParcelFileDescriptor.dup(target.getFileDescriptor()))){
                 switch(op){
+                    case "sculpt":sculpt(req,out);return;
                     case "ping":out.write(new JSONObject().put("uid",android.os.Process.myUid()).put("protocol",1).toString().getBytes(StandardCharsets.UTF_8));return;
                     case "ui":{
                         if(engine==null){

@@ -78,3 +78,20 @@ Connect all or explicitly activate local shell once in a running foreground sess
 ## Screen-state recovery (0.4.4)
 
 On some Android/HyperOS builds USB configuration changes when the screen locks or unlocks. The system can restart adbd and kill the detached Binder worker in its process group, despite the app's partial wake lock. The active, previously authorized foreground session now receives Binder death notifications, reacts to screen on/off, and temporarily shortens the ADB reconnect throttle. A stale ADB connection is checked with a bounded no-op shell command; recovery uses the existing pairing and loopback-only discovery. No command is replayed. The screen is not woken or unlocked, Android debugging settings are not changed, and no worker is moved out of its system process group. Device info reports interactive state, worker restart count and last measured recovery interval. If the OS disables debugging, connectivity, or kills the foreground service, uninterrupted remote access cannot be guaranteed. The public test signing key remains unchanged.
+
+## SculptForge on Android · 0.5.0
+
+Requires [SculptForge with sculptProtocol 1](https://github.com/Sheidy007/SculptForge/tree/ai-sculpt-session), AI Live enabled, an unlocked phone, Full ADB and active Local shell. The four tools use the existing shell worker directly. They never start a recording or replay edits via another transport.
+
+1. **sculpt_status** returns the current Part ID, undo state, references, paged Parts and last batch progress. Refresh after switching documents. It can recover an outstanding response from this client by request ID.
+2. **sculpt_review** accepts e.g. `{"views":"front left three_quarter","size":384}`. Other presets are right, back, top and bottom. The camera stays in place. For a two-second temporal sample of the phone screen use get_screen_sequence separately.
+3. **sculpt_help** accepts `{"query":"stroke_reference"}` for the live schema or a substring for up to 24 names. Use refresh=true after a policy or catalog change.
+4. **sculpt_batch** accepts 1–12 steps for one correction. Example selecting a Part after checking its ID in the current document and inspecting the result:
+
+```json
+{"batch_id":"inspect-01","steps":[{"tool":"part_select","args":{"part_id":7}}],"views":"front right three_quarter","size":384}
+```
+
+Use a fresh batch_id. Each stroke tool and surface_pick requires expected_part_id on the step, next to tool and args. Unknown names and argument types fail preflight. Steps run in order and **do not roll back**. A failed step may have partial effects. Inspect progress.completed, phase and the current scene before continuing. A failed review does not mean the edit failed. Only the final multiview PNGs are forwarded. The last 128 IDs are remembered in service memory only. Avoid concurrent manual bridge calls. Each response is limited to 8 MiB, with up to 5 million base64 characters across three PNGs.
+
+[Подробный план и проверка на телефоне](https://github.com/Sheidy007/SculptForge/blob/ai-sculpt-session/android/AI_SCULPT_PLAN.md). Run tests/SculptClientTest.java with SculptClient.java on Java 17+ and org.json on the classpath. Run Go regression tests with go test ./mobilebridge after resolving dependencies.
