@@ -350,7 +350,7 @@ public final class MainActivity extends Activity {
             java.util.ArrayList<Intent> choices=new java.util.ArrayList<>();
             java.util.HashSet<String> seen=new java.util.HashSet<>();
             for(android.content.pm.ResolveInfo browser:pm.queryIntentActivities(probe,PackageManager.MATCH_DEFAULT_ONLY)){
-                if(!browser.handleAllWebDataURI||browser.activityInfo==null)continue;
+                if(browser.activityInfo==null||!browser.activityInfo.exported)continue;
                 String pkg=browser.activityInfo.packageName;
                 if(!seen.add(pkg))continue;
                 Intent page=new Intent(probe).setPackage(pkg).setData(android.net.Uri.parse(url));
