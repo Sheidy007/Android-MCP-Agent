@@ -28,6 +28,7 @@ final class SculptClient {
         journal = new File(dir,"sculpt-operations.json");
         if (!journal.exists()) return;
         try {
+            if(journal.length()>4L*1024*1024){unreadable=true;return;}
             JSONObject stored = new JSONObject(new String(Files.readAllBytes(journal.toPath()),StandardCharsets.UTF_8));
             JSONArray rows=stored.getJSONArray("entries");
             for(int i=0;i<rows.length();i++) {

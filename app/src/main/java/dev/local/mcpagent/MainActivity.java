@@ -216,7 +216,7 @@ public final class MainActivity extends Activity {
         }
         localButton.setEnabled(!busy&&!starting&&!local&&running);
         setLabel(localButton,local?"Локальный shell активен":starting?"Активация…":running?"Активировать локальный shell":"Запусти MCP или всё");
-        setLabel(diagnostic,"ADB: "+(sample==null?"проверка":adbConnected?"подключён":"не подключён")+"\nLocal IPC: "+(local?"активен":TunnelService.localStatus)+"\nТранспорт: "+(local?"Binder":adbConnected?"ADB":"нет")+"\nMCP: "+TunnelService.status+(localMessage.isEmpty()?"":"\n"+localMessage));
+        setLabel(diagnostic,"ADB: "+(sample==null?"проверка":adbConnected?"подключён":"не подключён")+"\nLocal IPC: "+(local?"активен":TunnelService.localStatus)+"\nТранспорт: "+(local?"Binder":adbConnected?"ADB":"нет")+"\nMCP: "+TunnelService.status+TunnelService.transportDetails()+(localMessage.isEmpty()?"":"\n"+localMessage));
     }
     private static void setLabel(TextView view,String value){
         if(!android.text.TextUtils.equals(view.getText(),value))view.setText(value);

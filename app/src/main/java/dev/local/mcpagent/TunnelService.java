@@ -219,7 +219,16 @@ public final class TunnelService extends Service implements Bridge {
     private final Handler main=new Handler(Looper.getMainLooper());
     private final ScheduledThreadPoolExecutor commands=new ScheduledThreadPoolExecutor(1);
     private final ExecutorService diagnostics=Executors.newSingleThreadExecutor();
-    private final Semaphore pendingCalls=new Semaphore(8);
+    private volatile long operationStarted;
+    private volatile String operation="";
+    private volatile int timeouts;
+    static String transportDetails(){
+        TunnelService s=instance;
+        if(s==null)return "";
+        String task=s.operation;
+        return "\nВосстановлений Shell: "+s.localRestarts+" · Таймаутов: "+s.timeouts+
+            (task.isEmpty()?"":"\n"+task+" · "+Math.max(0,SystemClock.elapsedRealtime()-s.operationStarted)/1000+" с");
+    }
     private PowerManager.WakeLock wakeLock;
     private volatile long lastAdbAttempt=0;
     private static final long ADB_RETRY_MS=15000, FAST_ADB_RETRY_MS=2000;
@@ -230,7 +239,7 @@ public final class TunnelService extends Service implements Bridge {
     @Override public IBinder onBind(Intent i){return null;}
     @Override public void onCreate(){
         super.onCreate();instance=this;commands.setRemoveOnCancelPolicy(true);
-        sculpt.attach(getNoBackupFilesDir());
+        commands.execute(()->sculpt.attach(getNoBackupFilesDir()));
         NotificationChannel c=new NotificationChannel(CHANNEL,"ADB / MCP session",NotificationManager.IMPORTANCE_LOW);
         getSystemService(NotificationManager.class).createNotificationChannel(c);
     }
@@ -261,7 +270,7 @@ public final class TunnelService extends Service implements Bridge {
             }
             id=LocalStore.get("resume_id","");
             if(!id.equals(LocalStore.get("tunnel_id",""))){end("Настройки изменились — запусти MCP вручную");return START_NOT_STICKY;}
-            try{key=LocalStore.getSecret("runtime_key");}catch(Exception e){end("Введи API Key заново");return START_NOT_STICKY;}
+            key=null; // AndroidKeyStore may block. Load only after entering the foreground.
             allowInput=LocalStore.prefs().getBoolean("resume_input",false);
             allowShell=LocalStore.prefs().getBoolean("resume_shell",false);
             manageAdb=LocalStore.prefs().getBoolean("resume_adb",false);
@@ -275,17 +284,12 @@ public final class TunnelService extends Service implements Bridge {
         if(id==null||!id.matches("tunnel_([a-z0-9]{4}_)?[a-z0-9]{32}")){
             end("Ошибка: некорректный Tunnel ID");return START_NOT_STICKY;
         }
-        if(key==null||key.isEmpty()){end("Ошибка: отсутствует runtime API Key");return START_NOT_STICKY;}
+        if(!restore&&(key==null||key.isEmpty())){end("Ошибка: отсутствует runtime API Key");return START_NOT_STICKY;}
         if(!getSystemService(NotificationManager.class).areNotificationsEnabled()){
             end("Включи уведомления для активной сессии");return START_NOT_STICKY;
         }
-        boolean sticky=false;
-        try{
-            sticky=LocalStore.prefs().getBoolean("remember",false)&&id.equals(LocalStore.get("tunnel_id",""))
-                &&key.equals(LocalStore.getSecret("runtime_key"));
-        }catch(Exception ignored){}
-        LocalStore.prefs().edit().putBoolean(RESUME,sticky).putString("resume_id",sticky?id:"")
-            .putBoolean("resume_input",sticky&&allowInput).putBoolean("resume_shell",sticky&&allowShell).putBoolean("resume_adb",sticky&&manageAdb).commit();
+        boolean sticky=LocalStore.prefs().getBoolean("remember",false)&&id.equals(LocalStore.get("tunnel_id",""));
+        if(!restore)LocalStore.prefs().edit().remove(RESUME).apply();
         lastDiagnostic="";adbVerified=false;ready=false;
         active=true;running=true;status=restore?"Восстановление сессии":"Подключение";
         if(startAll)localRecovery.enable();else localRecovery.disable();
@@ -297,11 +301,41 @@ public final class TunnelService extends Service implements Bridge {
         }catch(RuntimeException e){end("Не удалось удерживать активную сессию");return START_NOT_STICKY;}
         registerScreenRecovery();
         if(startAll)commands.execute(()->startLocalNow(true));
-        commands.scheduleWithFixedDelay(this::maintainLocalTransport,0,2,TimeUnit.SECONDS);
+        commands.scheduleWithFixedDelay(()->{
+            try{maintainLocalTransport();}
+            catch(RuntimeException|LinkageError e){
+                localStarting=false;
+                localRecovery.failed(SystemClock.elapsedRealtime());
+                android.util.Log.w("AndroidMCP-local","Recovery interrupted: "+e.getClass().getSimpleName());
+            }
+        },0,2,TimeUnit.SECONDS);
         final String tunnelId=id,runtimeKey=key;
-        tunnel.execute(()->runTunnel(tunnelId,runtimeKey));
+        int generation=++startup;
+        Runnable expired=()->{
+            if(active&&generation==startup)end("Превышено время доступа к настройкам. Запусти MCP заново");
+        };
+        main.postDelayed(expired,15000);
+        tunnel.execute(()->{
+            String saved="";
+            if(sticky)try{saved=LocalStore.getSecret("runtime_key");}catch(Exception ignored){}
+            final String credential=restore?saved:runtimeKey;
+            boolean resume=sticky&&credential!=null&&!credential.isEmpty()&&credential.equals(saved);
+            main.post(()->{
+                main.removeCallbacks(expired);
+                if(!active||startup!=generation)return; // STOP wins over late key access.
+                if(restore&&(!resume||!LocalStore.prefs().getBoolean(RESUME,false)||
+                    !LocalStore.prefs().getBoolean("remember",false)||!tunnelId.equals(LocalStore.get("tunnel_id","")))){
+                    end("Введи API Key заново");return;
+                }
+                LocalStore.prefs().edit().putBoolean(RESUME,resume).putString("resume_id",resume?tunnelId:"")
+                    .putBoolean("resume_input",resume&&allowInput).putBoolean("resume_shell",resume&&allowShell)
+                    .putBoolean("resume_adb",resume&&manageAdb).apply();
+                tunnel.execute(()->runTunnel(tunnelId,credential));
+            });
+        });
         return sticky?START_STICKY:START_NOT_STICKY;
     }
+    private int startup;
     private void runTunnel(String id,String key){
         int backoff=2;
         while(active&&!Thread.currentThread().isInterrupted()){
@@ -362,7 +396,8 @@ public final class TunnelService extends Service implements Bridge {
     private void refreshNote(){
         if(!active)return;
         String message=status+(localAlive()?"; локальный shell":localRecovery.enabled()?"; shell: восстановление":adbVerified?"":"; ADB: проверь сохранённый порт");
-        getSystemService(NotificationManager.class).notify(ID,note(message));
+        try{getSystemService(NotificationManager.class).notify(ID,note(message));}
+        catch(RuntimeException e){android.util.Log.w("AndroidMCP","Notification unavailable");}
     }
     private void registerScreenRecovery(){
         if(screenReceiverRegistered)return;
@@ -385,6 +420,7 @@ public final class TunnelService extends Service implements Bridge {
         if(w!=null&&w.isHeld())try{w.release();}catch(RuntimeException ignored){}
     }
     private void end(String why){
+        ++startup;
         synchronized(this){
             active=false;localRecovery.disable();closeLocal();
             status=why;running=false;ready=false;adbVerified=false;localStarting=false;localStatus="остановлен";
@@ -404,7 +440,10 @@ public final class TunnelService extends Service implements Bridge {
         unregisterScreenRecovery();
         main.removeCallbacksAndMessages(null);
         Session s=session;if(s!=null)s.stop();
-        closeLocal();closeFastUi();commands.shutdownNow();diagnostics.shutdownNow();tunnel.shutdownNow();releaseWakeLock();
+        closeLocal();closeFastUi();
+        for(ExecutorService pool:new ExecutorService[]{commands,diagnostics,tunnel})
+            for(Runnable queued:pool.shutdownNow())if(queued instanceof Future<?> f)f.cancel(false);
+        releaseWakeLock();
         super.onDestroy();
     }
     @Override public void state(String value){
@@ -443,8 +482,7 @@ public final class TunnelService extends Service implements Bridge {
     @Override public String call(String name,String args){
         if(!active)return fail("Session stopped");
         boolean diagnostic=name.equals("device_info")||name.equals("agent_info")||name.equals("system_status");
-        if(!diagnostic&&!pendingCalls.tryAcquire())return fail("Busy; command was not submitted");
-        try{return dispatch(name,args,diagnostic);}finally{if(!diagnostic)pendingCalls.release();}
+        return dispatch(name,args,diagnostic);
     }
     private String dispatch(String name,String args,boolean diagnostic){
         Future<String> f;
@@ -454,14 +492,17 @@ public final class TunnelService extends Service implements Bridge {
         try {f=(diagnostic?diagnostics:commands).submit(()->{
             if(!diagnostic)dispatchedLocal.set(localShell);
             if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
-            return execute(name,new JSONObject(args));
+            if(!diagnostic){operationStarted=SystemClock.elapsedRealtime();operation=name;}
+            try{return execute(name,new JSONObject(args));}
+            finally{if(!diagnostic)operation="";}
         });}
         catch(RejectedExecutionException e){return fail("Session stopped");}
         int timeout=25;
         if(name.startsWith("sculpt_")||name.equals("adb_install")||name.equals("adb_push")||name.equals("ui_batch")||name.equals("ui_snapshot")||name.equals("ui_observe"))timeout=90;
         else if(name.equals("adb_shell")){try{timeout=Math.max(1,Math.min(90,new JSONObject(args).optInt("timeout_seconds",30)));}catch(Exception ignored){}}
         try{return f.get(timeout,TimeUnit.SECONDS);}
-        catch(TimeoutException e){f.cancel(true);closeLocalIfSame(dispatchedLocal.get());if(name.startsWith("ui_")||name.equals("get_ui_tree"))closeFastUi();return fail("ADB operation timed out. Check result before retrying. The transport may recover automatically; the command is not replayed.");}
+        catch(TimeoutException e){if(!diagnostic)timeouts++;f.cancel(true);closeLocalIfSame(dispatchedLocal.get());if(name.startsWith("ui_")||name.equals("get_ui_tree"))closeFastUi();return fail("ADB operation timed out. Check result before retrying. The transport may recover automatically; the command is not replayed.");}
+        catch(CancellationException e){return fail("Session stopped; check outcome before retrying");}
         catch(InterruptedException e){f.cancel(true);Thread.currentThread().interrupt();return fail("Interrupted");}
         catch(ExecutionException e){
             Throwable cause=e.getCause();String msg=cause.getMessage();
@@ -621,7 +662,9 @@ public final class TunnelService extends Service implements Bridge {
             .put("low_memory",mem.lowMemory).put("storage_available_bytes",fs.getAvailableBytes())
             .put("storage_total_bytes",fs.getTotalBytes()).put("uptime_ms",SystemClock.elapsedRealtime())
             .put("network_transports",transports).put("internet_validated",nc!=null&&nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED))
-            .put("local_shell",localAlive()).put("mcp_ready",ready);
+            .put("local_shell",localAlive()).put("mcp_ready",ready)
+            .put("active_tool",operation).put("active_ms",operation.isEmpty()?0:Math.max(0,SystemClock.elapsedRealtime()-operationStarted))
+            .put("command_timeouts",timeouts).put("local_restarts",localRestarts).put("last_recovery_ms",lastRecoveryMs);
     }
     private JSONObject appInfo(String p)throws Exception{
         if(!p.matches("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+"))throw new IOException("Invalid package");
