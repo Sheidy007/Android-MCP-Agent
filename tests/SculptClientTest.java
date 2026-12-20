@@ -9,7 +9,7 @@ public final class SculptClientTest {
     private static final class Fake implements SculptClient.Transport {
         int calls, lists, reviews, movies, polls;
         String state = "closed";
-        boolean wrong, lose, failReview;
+        boolean wrong, lose, failReview, staleSheet;
         public String call(String method,String line) throws Exception {
             if (method.equals("status")) return state;
             if (method.equals("open")) return state="open";
@@ -28,7 +28,7 @@ public final class SculptClientTest {
                 JSONArray tools = new JSONArray();
                 for (String name:new String[]{"sculpt_context","stroke","bad","viewport_multiview","reference_compare"}) {
                     JSONObject props = new JSONObject().put("radius",new JSONObject().put("type","number"));
-                    if(name.equals("viewport_multiview"))props.put("if_version",new JSONObject().put("type","string"));
+                    if(name.equals("viewport_multiview"))props.put("if_version",new JSONObject().put("type","string")).put("base_frame",new JSONObject().put("type","string"));
                     if(name.equals("reference_compare")) {
                         for(String field:new String[]{"size","index","zoom"})
                             props.put(field,new JSONObject().put("type","number"));
@@ -66,7 +66,20 @@ public final class SculptClientTest {
                     }
                     reviews++;
                     if (failReview) throw new IOException("capture failed");
-                    int count=params.getJSONObject("arguments").getString("views").split(" ").length;
+                    JSONObject opts=params.getJSONObject("arguments");
+                    String[] labels=opts.getString("views").split(" ");
+                    int count=labels.length;
+                    if(opts.has("base_frame") || opts.optBoolean("sheet")){
+                        JSONArray frames=new JSONArray();
+                        for(int k=0;k<count;k++){
+                            JSONObject tile=new JSONObject().put("view",labels[k]).put("size",opts.getInt("size"))
+                                .put("x",k*opts.getInt("size")).put("frame_id","f"+reviews+"-"+k);
+                            if(!opts.optString("base_frame").isEmpty())tile.put("base_frame",opts.getString("base_frame"));
+                            frames.put(tile);
+                        }
+                        message=new JSONObject().put("frames",frames).put("version",staleSheet&&reviews==2?"stale":"v"+calls).toString();
+                        if(opts.optBoolean("sheet"))result.getJSONObject("structuredContent").put("receipt","reviewed");
+                    }
                     if(params.getJSONObject("arguments").optBoolean("sheet"))count=1;
                     for (int i=0;i<count;i++)
                         content.put(new JSONObject().put("type","image").put("mimeType","image/png").put("data","YWJj"));
@@ -85,6 +98,17 @@ public final class SculptClientTest {
     }
 
     public static void main(String[] args) throws Exception {
+        SculptClient inspection=new SculptClient();
+        Fake demo=new Fake();
+        JSONObject survey=new JSONObject().put("survey",true);
+        JSONObject full=new JSONObject(inspection.run("sculpt_review",survey,demo));
+        check(full.getBoolean("ok")&&full.getJSONArray("images").length()==3&&full.getString("message").contains("reviewed"));
+        Fake mixed=new Fake();mixed.staleSheet=true;
+        check(!new JSONObject(new SculptClient().run("sculpt_review",survey,mixed)).getBoolean("ok"));
+        JSONObject patch=new JSONObject().put("delta",true);
+        check(new JSONObject(inspection.run("sculpt_review",patch,demo)).getBoolean("ok"));
+        check(inspection.run("sculpt_review",patch,demo).contains("base_frame"));
+        check(!inspection.run("sculpt_review",patch.put("views","right"),demo).contains("base_frame"));
         SculptClient watcher=new SculptClient();
         Fake feed=new Fake();
         JSONObject watch=new JSONObject().put("watch",true);

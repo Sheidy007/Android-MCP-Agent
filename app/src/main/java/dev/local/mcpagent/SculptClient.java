@@ -17,7 +17,7 @@ final class SculptClient {
     private boolean unreadable, writing;
     private JSONObject structured;
     private String expected, deliveredVersion, inspectedStatus;
-    private String watchView="", watchVersion="";
+    private String watchView="", watchVersion="", patchId="", patchKey="";
     private static String conciseReview(String raw) {
         try {
             JSONObject reply=new JSONObject(raw);
@@ -96,7 +96,7 @@ final class SculptClient {
         }
         if ("open".equals(state)) return;
         check("closed".equals(state),"Bridge "+state+". Resolve the outstanding reply first. Do not resend.");
-        catalog.clear();delivered.clear();watchVersion="";watchView="";
+        catalog.clear();delivered.clear();watchVersion="";watchView="";patchId="";patchKey="";
         check("open".equals(t.call("open","")), "Enable AI Live in SculptForge");
         JSONObject hello = new JSONObject(t.call("exchange",
             new JSONObject().put("hello","sculptforge-live").put("v",1).put("client","Android MCP").toString()));
@@ -132,7 +132,7 @@ final class SculptClient {
     // Intents are discovery only. Never infer a mutating command from a vague request.
     private static final String[] ROUTES={
         "@observe sculpt_context reference_list reference_compare viewport_multiview",
-        "@inspect frame_pick surface_pick sculpt_sections mesh_info",
+        "@inspect surface_contact frame_pick surface_pick sculpt_sections mesh_info",
         "@create reference_add reference_calibrate reference_pair reference_hull part_primitive sculpt_loft",
         "@reshape sculpt_pin sculpt_handles sculpt_move surface_fit transform",
         "@sculpt stroke stroke_sequence stroke_reference brush_create brush_set_alpha sculpt_trial",
@@ -148,6 +148,47 @@ final class SculptClient {
         "@finish mesh_check uv_info view_turntable save_project export_glb project_timelapse"
     };
 
+    private String survey(Transport t,JSONObject a,JSONArray images) throws Exception {
+        for(String key:List.of("recent","watch","views","center","radius","references","delta","zoom","u","v","opacity","markers"))
+            check(!a.has(key),"Omit "+key+" for a full survey");
+        int size=a.optInt("size",256);
+        check(size>=256 && size<=320,"Survey size 256..320 per tile");
+        JSONArray sheets=new JSONArray();
+        String version=null;
+        int bytes=0;
+        try {
+            for(String group:List.of("front right left","back top bottom","three_quarter")){
+                JSONObject request=review(new JSONObject().put("views",group).put("size",size)
+                    .put("neutral",true).put("sheet",true));
+                String raw=execute(t,request,images);
+                JSONObject board=new JSONObject(conciseReview(raw));
+                check(structured!=null && structured.getString("version").equals(board.getString("version")),
+                    "Unconfirmed survey version");
+                expected=structured.getString("version");
+                if(version==null)version=expected;
+                check(version.equals(expected),"Scene changed during survey");
+                JSONArray frames=board.getJSONArray("frames");
+                String[] labels=group.split(" ");
+                check(frames.length()==labels.length,"Missing survey tile");
+                for(int i=0;i<labels.length;i++){
+                    JSONObject f=frames.getJSONObject(i);
+                    check(labels[i].equals(f.getString("view")) && f.getInt("size")==size &&
+                        f.getInt("x")==size*i && !f.getString("frame_id").isEmpty(),"Invalid survey tile");
+                }
+                bytes+=images.getJSONObject(images.length()-1).getString("data").length();
+                check(bytes<=5000000,"Survey exceeds transfer budget");
+                sheets.put(frames);
+            }
+            String receipt=structured.getString("receipt");
+            check(!receipt.isEmpty()&&delivered.containsAll(REQUIRED),"Missing inspection receipt");
+            return response(true,new JSONObject().put("version",version).put("receipt",receipt)
+                .put("sheets",sheets).put("next","Inspect all seven views before deciding.").toString(),images);
+        }catch(Exception e){
+            delivered.clear();
+            throw e;
+        }
+    }
+
     private String boards(Transport t,JSONObject a,JSONArray images) throws Exception {
         for(String k:List.of("views","recent","watch","center","radius","sheet","neutral"))
             check(!a.has(k),"Omit "+k+" for photo boards");
@@ -160,16 +201,21 @@ final class SculptClient {
         for(String index:refs){
             check(index.matches("0|[1-9][0-9]{0,5}"),"Invalid reference index");
             JSONObject args=new JSONObject().put("index",Integer.parseInt(index)).put("visual",true).put("size",size);
-            for(String k:List.of("zoom","u","v","opacity"))if(a.has(k))args.put(k,a.get(k));
+            for(String k:List.of("zoom","u","v","opacity","markers"))if(a.has(k))args.put(k,a.get(k));
             JSONObject step=new JSONObject().put("tool","reference_compare").put("args",args);
             validate(step);
             requests.add(step);
         }
         int bytes=0;
         String version=null;
+        JSONArray markers=new JSONArray();
         for(JSONObject step:requests){
             int prior=images.length();
-            execute(t,step,images);
+            String caption=execute(t,step,images);
+            if(a.optBoolean("markers")){
+                JSONArray labels=new JSONObject(caption).optJSONArray("markers");
+                markers.put(labels==null?new JSONArray():labels);
+            }
             check(images.length()==prior+1 && structured!=null,"Missing photo board or version");
             expected=structured.getString("version");
             if(version==null)version=expected;
@@ -178,7 +224,7 @@ final class SculptClient {
             check(bytes<=5000000,"Use smaller boards");
         }
         return response(true,new JSONObject().put("version",version).put("indices",a.getString("references"))
-            .put("panels","reference | clay | overlay").toString(),images);
+            .put("markers",markers.length()>0?markers:null).put("panels","reference | clay | overlay").toString(),images);
     }
 
     private String help(Transport t, JSONObject a) throws Exception {
@@ -201,6 +247,7 @@ final class SculptClient {
         if (catalog.containsKey(query)) {
             JSONObject found=new JSONObject(catalog.get(query).toString());
             switch(query) {
+                case "surface_contact" -> found.put("example","target_id=3 tolerance=0.005. Inspect gap_world and inside_world on a convex target.");
                 case "sculpt_handles" -> found.put("example","moves=A,0.02,0,0,0.2,0.1|B,0,0.01,0,0.1,0.05");
                 case "sculpt_pin" -> found.put("example","label=A pick_id=<current frame_pick hit>");
                 case "reference_hull" -> found.put("example","indices=0 1 resolution=64. Calibrated Scene cutouts with alpha.");
@@ -281,7 +328,7 @@ final class SculptClient {
         int size = a.optInt("size",a.optBoolean("compact")?256:384);
         check(size>=256 && size<=(list.length==1?1536:512),"Size 256..512, up to 1536 for one view");
         JSONObject args=new JSONObject().put("views",views).put("size",size);
-        for(String field:List.of("neutral","sheet")) if(a.has(field))args.put(field,a.getBoolean(field));
+        for(String field:List.of("neutral","sheet","adaptive")) if(a.has(field))args.put(field,a.getBoolean(field));
         if (a.has("center") || a.has("radius")) {
             check(a.has("center") && a.has("radius") && a.getDouble("radius")>0,"Supply center and radius");
             args.put("center",a.getString("center")).put("radius",a.getDouble("radius"));
@@ -341,7 +388,7 @@ final class SculptClient {
             JSONObject request=params.getJSONObject("arguments");
             String version=structured.getString("version");
             if(!version.equals(deliveredVersion)){deliveredVersion=version;delivered.clear();}
-            if(request.optBoolean("neutral") && !request.has("center") && !request.has("framing") && !request.has("recent"))
+            if(request.optBoolean("neutral") && !request.has("base_frame") && !request.has("center") && !request.has("framing") && !request.has("recent"))
                 delivered.addAll(Arrays.asList(request.getString("views").trim().split("\\s+")));
         }
         return message.toString().trim();
@@ -394,18 +441,43 @@ final class SculptClient {
                         context.put("next","Uncertain edit. Inspect current sculpt_review before any further batch.");
                     }
                     if(unreadable)context.put("journal_error","Cannot read local operation log. Edits blocked.");
-                    return response(true,context.put("last_batch",last).put("last_recovery",recovered).toString(),images);
+                    if(a.optBoolean("compact") && !requiresInspection() && last!=null && last.optBoolean("finished")){
+                        JSONObject summary=new JSONObject();
+                        for(String key:List.of("batch_id","completed","version","stopped","checkpoint","unknown"))if(last.has(key))summary.put(key,last.get(key));
+                        context.put("last_batch",summary);
+                    }else context.put("last_batch",last);
+                    return response(true,context.put("last_recovery",recovered).toString(),images);
                 }
                 case "sculpt_review": {
+                    if(a.optBoolean("survey")){
+                        check(!requiresInspection(),"Resolve the uncertain edit via status and ordinary review first");
+                        return survey(t,a,images);
+                    }
+                    boolean delta=a.optBoolean("delta");
+                    if(delta){
+                        check(!a.has("references")&&!a.has("recent")&&!a.optBoolean("sheet")&&!requiresInspection(),
+                            "Delta needs a single current model preview and no unresolved edits");
+                        a=new JSONObject(a.toString()).put("compact",true);
+                    }
                     if(a.has("references"))return boards(t,a,images);
-                    for(String field:List.of("zoom","u","v","opacity"))check(!a.has(field),"Supply references for "+field);
+                    for(String field:List.of("zoom","u","v","opacity","markers"))check(!a.has(field),"Supply references for "+field);
                     boolean watch=a.optBoolean("watch");
+                    int wait=a.optInt("wait_ms",0);
+                    check(wait>=0&&wait<=5000&&(wait==0||watch),"wait_ms requires watch and must be 0..5000");
                     if(watch){
                         check(!a.has("recent"),"watch is for current previews only");
                         a=new JSONObject(a.toString()).put("compact",true);
                     }
                     JSONObject request=review(a);
-                    String viewKey=request.getJSONObject("args").toString();
+                    JSONObject settings=request.getJSONObject("args");
+                    String viewKey=settings.toString()+(delta?"#delta":"");
+                    if(delta){
+                        check(settings.getInt("size")<=512 && !settings.getString("views").matches(".*\\s.*"),"Delta needs one view up to 512");
+                        load(t);
+                        check(catalog.containsKey("viewport_multiview") && catalog.get("viewport_multiview")
+                            .getJSONObject("inputSchema").getJSONObject("properties").has("base_frame"),"Refresh sculpt_help or update SculptForge");
+                        settings.put("base_frame",viewKey.equals(patchKey)?patchId:"");
+                    }
                     if(watch&&!requiresInspection()&&!watchVersion.isEmpty()&&watchView.equals(viewKey)){
                         load(t);
                         JSONObject tool=catalog.get("viewport_multiview");
@@ -413,12 +485,32 @@ final class SculptClient {
                             request.getJSONObject("args").put("if_version",watchVersion);
                     }
                     if (a.has("recent")) request.put("args",new JSONObject().put("recent",a.getInt("recent")));
+                    long deadline=System.nanoTime()+wait*1000000L;
                     String result=execute(t,request,images);
+                    int polls=1;
+                    while(watch && images.length()==0 && settings.has("if_version") && polls<10){
+                        long remaining=(deadline-System.nanoTime())/1000000L;
+                        if(remaining<100)break;
+                        Thread.sleep(Math.min(remaining,Math.min(800,150*polls)));
+                        result=execute(t,request,images);
+                        polls++;
+                    }
+                    if(delta && images.length()>0){
+                        JSONObject frame=new JSONObject(result).getJSONArray("frames").getJSONObject(0);
+                        if(frame.has("base_frame"))check(!patchId.isEmpty() && patchId.equals(frame.getString("base_frame")),
+                            "Unknown preview base. Request a full view.");
+                        patchId=frame.getString("frame_id");
+                        patchKey=viewKey;
+                    }
                     if(watch&&images.length()>0){
                         watchVersion=structured==null?"":structured.optString("version");
                         watchView=viewKey;
                     }
                     if(a.optBoolean("compact"))result=conciseReview(result);
+                    if(a.optBoolean("timing") && structured!=null && !a.has("recent")){
+                        result=new JSONObject(result).put("rpc_ms",structured.optLong("rpc_ms"))
+                            .put("png_base64_bytes",structured.optLong("image_base64_bytes")).put("polls",polls).toString();
+                    }
                     if(images.length()>0 && requiresInspection() && inspectedStatus!=null && !a.has("recent") &&
                         inspectedStatus.equals(structured==null?"":structured.optString("version"))){
                         last.put("inspected",true).put("finished",true);
@@ -461,7 +553,7 @@ final class SculptClient {
                 JSONObject step=steps.getJSONObject(i);
                 validate(step);
                 String tool=step.getString("tool");
-                inspect=Set.of("reference_compare","frame_pick","sculpt_sections","uv_sheet","texture_reference_image","view_turntable","view_closeup").contains(tool);
+                inspect=Set.of("surface_contact","reference_compare","frame_pick","sculpt_sections","uv_sheet","texture_reference_image","view_turntable","view_closeup").contains(tool);
                 if(inspect||tool.equals("sculpt_stage")||tool.equals("sculpt_trial"))
                     check(steps.length()==1&&!compare,"Inspect, resolve trials and change stages separately");
                 if(tool.equals("sculpt_stage") && step.has("args") && step.getJSONObject("args").has("receipt"))
@@ -472,7 +564,7 @@ final class SculptClient {
                     check(expected!=null,"Use expected_version from sculpt_status.review");
                 check(!tool.equals("project_timelapse"),"Use sculpt_timelapse explicitly");
                 if(tool.equals("reference_hull"))check(expected!=null,"Supply expected_version");
-                if(Set.of("sculpt_handles","sculpt_pin","surface_pattern","surface_fit","texture_views","part_detach","part_bisect","part_join_copy","skeleton_bind","skeleton_weight","skeleton_pose","skeleton_reset","skeleton_clip","texture_map_import","texture_import","face_shapes_generate").contains(tool)){
+                if(Set.of("surface_contact","sculpt_handles","sculpt_pin","surface_pattern","surface_fit","texture_views","part_detach","part_bisect","part_join_copy","skeleton_bind","skeleton_weight","skeleton_pose","skeleton_reset","skeleton_clip","texture_map_import","texture_import","face_shapes_generate").contains(tool)){
                     check(expected!=null&&step.has("expected_part_id"),"Use expected_version and expected_part_id for part, rig or texture edits");
                 }
                 if(tool.startsWith("part_split")||tool.equals("part_bisect")||tool.equals("part_join_copy")||

@@ -155,3 +155,9 @@ Use sculpt_help with query `@` to list task groups. Ask for `@create`, `@reshape
 Use sculpt_status compact=true for a quick summary, then a full status for pin coordinates, recent actions and reference metadata. Use sculpt_review with `{"references":"0 1","zoom":2,"u":0.5,"v":0.4}` to inspect two calibrated reference boards at one scene version. Crops do not count toward the seven full neutral views. For a single model view choose up to 1536 pixels within the transfer budget. For repeated low-cost checks use watch=true. This polls on demand. No background screen recording.
 
 Use a fresh batch_id and expected_version, and supply expected_part_id on surface and UV edits. Re-check status after an interruption. Use sculpt_brief to persist conclusions before handoff.
+
+### 0.8.8 • Review shortcuts for mcp.11
+
+* Use sculpt_review with `{"survey":true}` to receive seven neutral views as three sheets. Each response must match the same version. Inspect every tile before submitting a receipt. Crops cannot earn credit.
+* Use `{"delta":true,"watch":true,"wait_ms":3000,"timing":true}` for a single preview. Subsequent calls conditionally poll up to ten times and send a full image, a changed rectangle or an unchanged response. Keep the previous image. For a crop use (crop_x+x)/size and (crop_y+y)/size when picking a pixel. Omit delta for a full frame.
+* Use `{"references":"0 1","markers":true}` for landmarks. Query @inspect for surface_contact. After any timeout inspect status before deciding what to do.
