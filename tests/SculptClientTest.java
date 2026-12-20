@@ -7,7 +7,7 @@ import java.io.IOException;
 public final class SculptClientTest {
     private static void check(boolean valid) { if (!valid) throw new AssertionError(); }
     private static final class Fake implements SculptClient.Transport {
-        int calls, lists, reviews;
+        int calls, lists, reviews, movies, polls;
         String state = "closed";
         boolean wrong, lose, failReview;
         public String call(String method,String line) throws Exception {
@@ -36,7 +36,11 @@ public final class SculptClientTest {
                 String tool = params.getString("name");
                 JSONArray content = new JSONArray();
                 String message = "done";
-                if (tool.equals("viewport_multiview")) {
+                if (tool.equals("project_timelapse")) {
+                    JSONObject args=params.getJSONObject("arguments");
+                    if (args.getBoolean("status")) { polls++; message="saved Movies/SculptForge/test.mp4"; }
+                    else { movies++; check(args.getInt("seconds")==15); message="running 1/450"; }
+                } else if (tool.equals("viewport_multiview")) {
                     reviews++;
                     if (failReview) throw new IOException("capture failed");
                     int count=params.getJSONObject("arguments").getString("views").split(" ").length;
@@ -89,6 +93,13 @@ public final class SculptClientTest {
         check(status.contains("review") && status.contains("stopped") && fake.calls==6 && fake.lists==1);
         fake.state="pending";
         check(client.run("sculpt_batch",a.put("batch_id","f"),fake).contains("outstanding") && fake.calls==6);
+        Fake movie=new Fake();
+        check(client.run("sculpt_timelapse",new JSONObject(),movie).contains("saved Movies"));
+        check(movie.movies==1 && movie.polls==1);
+        JSONObject progress=new JSONObject().put("batch_id","test-progress").put("capture","progress")
+            .put("steps",new JSONArray().put(edit).put(edit));
+        JSONObject frames=new JSONObject(client.run("sculpt_batch",progress,movie));
+        check(frames.getBoolean("ok") && frames.getJSONArray("images").length()==3 && movie.calls==2);
         System.out.println("SculptClientTest passed");
     }
 }

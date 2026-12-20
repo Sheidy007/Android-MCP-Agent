@@ -101,3 +101,9 @@ Use a fresh batch_id. Each stroke tool and surface_pick requires expected_part_i
 The Android ADB edition of SculptForge now enables local AI Live by default and respects a saved opt-out. Android MCP permissions are unchanged.
 
 Run `bash build.sh` on Linux with the Android SDK/NDK and Go installed. The Go tools are pinned in go.mod. The build reuses the bridge for Java-only changes after checking the source fingerprint and AAR checksum. Delete app/libs/agentbridge.sha256 to force a rebuild after changing the toolchain environment. Gradle build caching is enabled.
+
+## SculptForge 0.6.0 workflow
+
+With the matching local SculptForge build, use **sculpt_timelapse** on explicit request to publish an H.264 movie in Movies/SculptForge. Default `{"seconds":15}` fits the whole recorded interval into 450 frames. For all edits at adjustable speed use `{"seconds":0,"fps":8}`. Poll `{"status":true}` while running. Only a saved response confirms publication.
+
+**sculpt_review** supports recent=1..3 for captured edits, or center and radius for a focused review. **sculpt_batch** accepts capture=compare or progress with one view and optional checkpoint=true. Changing stage or a destructive merge/remesh/boolean/part_delete requests a recovery copy automatically. [Recording, limits and examples](https://github.com/Sheidy007/SculptForge/blob/ai-sculpt-session/android/PROJECT_FILM.md).

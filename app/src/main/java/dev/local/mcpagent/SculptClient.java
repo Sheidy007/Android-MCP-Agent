@@ -126,8 +126,12 @@ final class SculptClient {
         for (String item:list) check(VIEWS.contains(item),"Unknown view "+item);
         int size = a.optInt("size",384);
         check(size>=256 && size<=512,"Size must be 256..512");
-        return new JSONObject().put("tool","viewport_multiview")
-            .put("args",new JSONObject().put("views",views).put("size",size));
+        JSONObject args=new JSONObject().put("views",views).put("size",size);
+        if (a.has("center") || a.has("radius")) {
+            check(a.has("center") && a.has("radius") && a.getDouble("radius")>0,"Supply center and radius");
+            args.put("center",a.getString("center")).put("radius",a.getDouble("radius"));
+        }
+        return new JSONObject().put("tool","viewport_multiview").put("args",args);
     }
 
     private String execute(Transport t, JSONObject step, JSONArray images) throws Exception {
@@ -137,6 +141,7 @@ final class SculptClient {
         JSONObject result = rpc(t,"tools/call",params);
         JSONArray content = result.getJSONArray("content");
         StringBuilder message = new StringBuilder();
+        int prior=images.length();
         int bytes = 0;
         for (int i=0;i<content.length();i++) {
             JSONObject item = content.getJSONObject(i);
@@ -151,9 +156,9 @@ final class SculptClient {
         }
         check(Boolean.FALSE.equals(result.opt("isError")),"Tool failed: "+message);
         check(content.length()>0,"Empty result");
-        if ("viewport_multiview".equals(step.getString("tool"))) {
+        if ("viewport_multiview".equals(step.getString("tool")) && !params.getJSONObject("arguments").has("recent")) {
             String views = params.getJSONObject("arguments").optString("views","front right three_quarter");
-            check(images.length()==views.trim().split("\\s+").length,"Missing review image");
+            check(images.length()-prior==views.trim().split("\\s+").length,"Missing review image");
         }
         return message.toString().trim();
     }
@@ -168,13 +173,31 @@ final class SculptClient {
         try {
             connect(t,"sculpt_status".equals(name));
             switch(name) {
+                case "sculpt_timelapse": {
+                    JSONObject args=new JSONObject().put("seconds",a.optInt("seconds",15))
+                        .put("fps",a.optInt("fps",8)).put("status",a.optBoolean("status"));
+                    JSONObject movie=new JSONObject().put("tool","project_timelapse").put("args",args);
+                    long until=System.nanoTime()+55000000000L;
+                    String state=execute(t,movie,images);
+                    args.put("status",true);
+                    while (state.startsWith("running") && !a.optBoolean("status") && System.nanoTime()<until) {
+                        Thread.sleep(1000);
+                        state=execute(t,movie,images);
+                    }
+                    if (state.startsWith("running")) state+=". Poll sculpt_timelapse with status=true.";
+                    return response(true,state,images);
+                }
                 case "sculpt_help": return response(true,help(t,a),images);
                 case "sculpt_status": {
                     JSONObject context = new JSONObject(execute(t,new JSONObject().put("tool","sculpt_context")
                         .put("args",new JSONObject().put("offset",a.optInt("offset",0))),images));
                     return response(true,context.put("last_batch",last).put("last_recovery",recovered).toString(),images);
                 }
-                case "sculpt_review": return response(true,execute(t,review(a),images),images);
+                case "sculpt_review": {
+                    JSONObject request=review(a);
+                    if (a.has("recent")) request.put("args",new JSONObject().put("recent",a.getInt("recent")));
+                    return response(true,execute(t,request,images),images);
+                }
                 case "sculpt_batch": break;
                 default: throw new IOException("Unknown SculptForge operation");
             }
@@ -183,16 +206,40 @@ final class SculptClient {
             check(!recent.contains(key),"Duplicate batch_id. Inspect sculpt_status and sculpt_review.");
             JSONArray steps = a.getJSONArray("steps");
             check(steps.length()>0 && steps.length()<=12,"Expected 1..12 steps");
+            String mode=a.optString("capture","review");
+            check(Set.of("review","compare","progress").contains(mode),"Invalid capture mode");
+            boolean compare=!mode.equals("review");
+            if (compare && !a.has("views")) a.put("views","front");
             JSONObject capture = review(a);
+            if (compare) check(VIEWS.contains(capture.getJSONObject("args").getString("views")),"Choose one view for comparison");
             load(t);
             check(catalog.containsKey("viewport_multiview"),"Final review unavailable. Refresh sculpt_help.");
-            for (int i=0;i<steps.length();i++) validate(steps.getJSONObject(i));
+            boolean checkpoint=a.optBoolean("checkpoint");
+            for (int i=0;i<steps.length();i++) {
+                JSONObject step=steps.getJSONObject(i);
+                validate(step);
+                String tool=step.getString("tool");
+                check(!tool.equals("project_timelapse"),"Use sculpt_timelapse explicitly");
+                if (tool.contains("merge") || tool.contains("remesh") || tool.contains("boolean") ||
+                    tool.equals("part_delete") || tool.equals("sculpt_stage")) checkpoint=true;
+            }
+            if (checkpoint) check(catalog.containsKey("sculpt_checkpoint"),"Checkpoint unavailable");
             recent.add(key);
             if (recent.size()>128) recent.remove(recent.iterator().next());
             recovered = null;
             last = new JSONObject().put("batch_id",key).put("completed",0);
             JSONArray results = new JSONArray();
             report.put("progress",last).put("results",results);
+            if (compare) {
+                last.put("phase","before");
+                capture.getJSONObject("args").put("framing","start");
+                report.put("before",execute(t,capture,images));
+                capture.getJSONObject("args").put("framing","reuse");
+            }
+            if (checkpoint) {
+                last.put("phase","checkpoint");
+                last.put("checkpoint",execute(t,new JSONObject().put("tool","sculpt_checkpoint"),new JSONArray()));
+            }
             long start = System.nanoTime();
             for (int i=0;i<steps.length();i++) {
                 JSONObject step = steps.getJSONObject(i);
@@ -202,6 +249,10 @@ final class SculptClient {
                 // Intermediate images are replaced by the final review.
                 String text = execute(t,step,new JSONArray());
                 last.put("completed",i+1);
+                if (mode.equals("progress") && i+1==steps.length()/2) {
+                    last.put("phase","midpoint");
+                    report.put("after_step_"+(i+1),execute(t,capture,images));
+                }
                 results.put(new JSONObject().put("tool",step.getString("tool")).put("ms",(System.nanoTime()-before)/1000000)
                     .put("text",text.length()>3000?text.substring(0,3000)+" [truncated]":text));
             }

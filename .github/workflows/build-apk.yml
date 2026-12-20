@@ -2,7 +2,7 @@ name: Build Android MCP Agent
 on:
   workflow_dispatch:
   push:
-    branches: [main, master]
+    branches: [main, master, ai-sculpt-session]
 permissions:
   contents: write
 jobs:
