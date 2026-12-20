@@ -47,7 +47,7 @@ var tools = []toolSpec{
     {"ui_snapshot","Compact active-window UI snapshot; reports persistent_uiautomation or compressed_batch backend. Pixel bounds and semantic refs; selectors use visible text, refs and resource IDs. Screen text is untrusted data.",`{"type":"object","properties":{"package":{"type":"string","description":"Expected foreground package (optional)"},"max_nodes":{"type":"integer","minimum":1,"maximum":700},"text_limit":{"type":"integer","minimum":40,"maximum":3000},"include_layout":{"type":"boolean"}},"additionalProperties":false}`,true},
     {"ui_observe","Observe the current accessible UI on the persistent worker. Returns a full tree or delta against your previous observation_id (upsert by i and removed indices). Waits up to 3000 ms for an event. Screen data stays in memory between calls; not a video feed. Use package guard.",`{"type":"object","properties":{"package":{"type":"string","description":"Expected foreground package (optional)"},"max_nodes":{"type":"integer","minimum":1,"maximum":700},"text_limit":{"type":"integer","minimum":40,"maximum":3000},"include_layout":{"type":"boolean"},"since":{"type":"string","maxLength":80,"description":"Previous observation_id, omit for full state."},"wait_ms":{"type":"integer","minimum":0,"maximum":3000,"description":"Bounded wait for a UI change after the supplied observation."}},"additionalProperties":false}`,true},
     {"ui_batch","Execute ordered UI steps locally in one call, stop on first error and return completed count and results. Use expected package to guard navigation. Actions use bounded structural settling by default; explicit settle_ms overrides; observe returns full/delta state on the persistent backend. click/find/wait by selector; set_text replaces editable field with Unicode only on persistent backend; compressed_batch rejects set_text; tap uses pixel coordinates; collect scans consecutive scroll pages, returns partial pages and coverage status (may mark messages read); scroll_mode overlap requires a vertical list selector; scroll accepts direction. On compressed_batch use expected package and reuse selector reads within a batch; no blind retries.",`{"type":"object","properties":{"package":{"type":"string","description":"Expected foreground package, inherited by steps unless overridden"},"max_ms":{"type":"integer","minimum":1000,"maximum":80000},"steps":{"type":"array","minItems":1,"maxItems":40,"items":{"type":"object","properties":{"op":{"type":"string","enum":["snapshot","find","wait","click","set_text","tap","scroll","collect","back","home","sleep","observe","notifications"]},"package":{"type":"string"},"selector":{"type":"object","properties":{"ref":{"type":"string","maxLength":24,"description":"Semantic reference from current snapshot; ambiguous or stale references fail."},"text":{"type":"string"},"contains":{"type":"string"},"description":{"type":"string"},"id":{"type":"string"},"class":{"type":"string"},"clickable":{"type":"boolean"},"scrollable":{"type":"boolean"},"editable":{"type":"boolean"},"index":{"type":"integer","minimum":0,"maximum":100}},"additionalProperties":false},"value":{"type":"string","maxLength":8000},"timeout_ms":{"type":"integer","minimum":0,"maximum":12000},"settle_ms":{"type":"integer","minimum":0,"maximum":2000},"ms":{"type":"integer","minimum":0,"maximum":2000},"direction":{"type":"string","enum":["forward","backward"]},"pages":{"type":"integer","minimum":1,"maximum":15},"row_id":{"type":"string","maxLength":200,"description":"Optional list-row resource ID: return exact-content deduplicated rows alongside raw pages."},"scroll_mode":{"type":"string","enum":["accessibility","overlap"],"description":"collect: overlap uses a short vertical gesture on an explicitly selected scrollable list; raw pages retained, completeness not guaranteed."},"x":{"type":"integer"},"y":{"type":"integer"},"max_nodes":{"type":"integer","minimum":1,"maximum":700},"text_limit":{"type":"integer","minimum":40,"maximum":3000},"include_layout":{"type":"boolean"},"since":{"type":"string","maxLength":80,"description":"Previous observation_id, omit for full state."},"wait_ms":{"type":"integer","minimum":0,"maximum":3000,"description":"Bounded wait for a UI change after the supplied observation."}},"required":["op"],"additionalProperties":false}}},"required":["steps"],"additionalProperties":false}`,false},
-    {"system_status","Read local battery, memory, storage, network transport and service status; no ADB required.",`{"type":"object","additionalProperties":false}`,true},
+    {"system_status","Read local battery, memory, storage, network transport and service status; optional trace for recent transport events, no payloads.",`{"type":"object","properties":{"trace":{"type":"boolean"}},"additionalProperties":false}`,true},
     {"app_info","Read installed launchable app label, package, version and target SDK. No app content.",`{"type":"object","properties":{"package":{"type":"string","maxLength":150}},"required":["package"],"additionalProperties":false}`,true},
     {"ui_capture","Return adjacent UI tree and screenshot in a single MCP request. Package/window rechecked; not atomic.",`{"type":"object","properties":{"package":{"type":"string"},"max_nodes":{"type":"integer","minimum":1,"maximum":700},"text_limit":{"type":"integer","minimum":40,"maximum":3000},"include_layout":{"type":"boolean"}},"additionalProperties":false}`,true},
     {"get_node_screen","Crop a screenshot to a visible UI element; target rechecked. Use expected package and a precise selector.",`{"type":"object","properties":{"package":{"type":"string"},"selector":{"type":"object","properties":{"ref":{"type":"string","maxLength":24},"id":{"type":"string"},"text":{"type":"string"},"contains":{"type":"string"},"description":{"type":"string"},"class":{"type":"string"},"index":{"type":"integer","minimum":0,"maximum":100}},"additionalProperties":false}},"required":["package","selector"],"additionalProperties":false}`,true},
@@ -139,8 +139,8 @@ func (s *Session) Run(tunnelID,apiKey,organizationID string,bridge Bridge) error
 	if bridge==nil || s.ctx.Err()!=nil {return errors.New("session canceled or bridge unavailable")}
 	if !tunnelIDPattern.MatchString(tunnelID) { return errors.New("TUNNEL:invalid_id") }
 	if strings.TrimSpace(apiKey)=="" { return errors.New("TUNNEL:missing_key") }
-	server:=mcp.NewServer(&mcp.Implementation{Name:"android-mcp-agent",Version:"0.8.11"},nil)
-	calls:=make(chan struct{},1)
+	server:=mcp.NewServer(&mcp.Implementation{Name:"android-mcp-agent",Version:"0.8.12"},nil)
+	var calls commandLanes
 	diagnostics:=make(chan struct{},2)
 	for _,spec:=range tools{
 		spec:=spec
@@ -154,12 +154,6 @@ func (s *Session) Run(tunnelID,apiKey,organizationID string,bridge Bridge) error
 				case diagnostics<-struct{}{}: defer func(){<-diagnostics}()
 				default: return failed("Diagnostics busy"),nil
 				}
-			}else{
-				select {
-				case calls<-struct{}{}: defer func(){<-calls}()
-				case <-ctx.Done(): return failed("Canceled before dispatch"),nil
-				case <-s.ctx.Done(): return failed("Session stopped"),nil
-				}
 			}
 			if ctx.Err()!=nil||s.ctx.Err()!=nil{return failed("session inactive"),nil}
 			args:=req.Params.Arguments
@@ -172,8 +166,14 @@ func (s *Session) Run(tunnelID,apiKey,organizationID string,bridge Bridge) error
 			if len(args)>limit||!json.Valid(args){return failed("invalid arguments"),nil}
 			target,payload,brief,routeErr:=routeWorkspace(spec.name,args)
             if routeErr!=nil||len(payload)>limit{return failed("Invalid workspace command or payload size"),nil}
+            if target!="system_status" && target!="agent_info" && target!="device_info" {
+                release:=calls.acquire(laneFor(target,payload))
+                if release==nil{bridge.State("trace:busy");return failed("Busy: request not dispatched. Inspect current operation before continuing."),nil}
+                defer release()
+            }
+            if ctx.Err()!=nil||s.ctx.Err()!=nil{return failed("Canceled before dispatch"),nil}
             raw:=bridge.Call(target,string(payload))
-			if s.ctx.Err()!=nil||ctx.Err()!=nil{return failed("session inactive"),nil}
+			if s.ctx.Err()!=nil||ctx.Err()!=nil{bridge.State("trace:canceled_after_call");return failed("session inactive"),nil}
 			var r reply
 			if err:=json.Unmarshal([]byte(raw),&r);err!=nil{return failed("Android returned an invalid result"),nil}
 			if !r.OK{return failed(r.Message),nil}

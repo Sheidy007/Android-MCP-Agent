@@ -138,7 +138,7 @@ public final class TunnelService extends Service implements Bridge {
                 if(!active||!localRecovery.enabled()){c.close();throw new IOException("сессия остановлена");}
                 localShell=c;localRecovery.succeeded();localStatus="активен";
                 main.post(this::bindSculptIfActive);
-                if(localLostAt!=0){lastRecoveryMs=SystemClock.elapsedRealtime()-localLostAt;localLostAt=0;localRestarts++;}
+                if(localLostAt!=0){lastRecoveryMs=SystemClock.elapsedRealtime()-localLostAt;localLostAt=0;localRestarts++;trace("shell_restored "+lastRecoveryMs);}
             }
             return true;
         }catch(Exception|LinkageError e){
@@ -172,6 +172,7 @@ public final class TunnelService extends Service implements Bridge {
     // A real Binder death is an immediate recovery signal; never replay the
     // interrupted command. A stale callback cannot close a replacement worker.
     private void onLocalWorkerDied(LocalShellClient dead){
+        trace("shell_binder_died");
         try{commands.execute(()->{
             if(!active||!localRecovery.enabled()||localShell!=dead||dead.isAlive())return;
             if(localLostAt==0)localLostAt=SystemClock.elapsedRealtime();
@@ -237,6 +238,15 @@ public final class TunnelService extends Service implements Bridge {
     private final ExecutorService diagnostics=Executors.newSingleThreadExecutor();
     private volatile long operationStarted;
     private volatile String operation="";
+    // Session-local timings only. Never retain arguments, batch content, URLs, keys or results.
+    private final java.util.ArrayDeque<String> traceEvents=new java.util.ArrayDeque<>();
+    private final java.util.concurrent.atomic.AtomicLong callSeq=new java.util.concurrent.atomic.AtomicLong();
+    private void trace(String event){
+        synchronized(traceEvents){
+            if(traceEvents.size()>=64)traceEvents.removeFirst();
+            traceEvents.addLast(System.currentTimeMillis()+" "+SystemClock.elapsedRealtime()+" "+event);
+        }
+    }
     private volatile int timeouts;
     static String transportDetails(){
         TunnelService s=instance;
@@ -384,6 +394,7 @@ public final class TunnelService extends Service implements Bridge {
                 if(session==s)session=null;
             }
             if(!active)return;
+            trace("tunnel_stopped "+problem);
             if(Set.of("invalid_id","missing_key","http_400","http_401","http_403","http_404","sdk_config").contains(problem)){
                 final String why=diagnosticText(problem);
                 main.post(()->end(why));return;
@@ -477,6 +488,8 @@ public final class TunnelService extends Service implements Bridge {
         super.onDestroy();
     }
     @Override public void state(String value){
+        if(value.equals("trace:busy")||value.equals("trace:canceled_after_call")){trace(value);return;}
+        if(value.matches("ready|connecting|diagnostic:[a-z0-9_]{1,32}"))trace("tunnel "+value);
         main.post(()->{
             if(!active)return;
             if(value.startsWith("diagnostic:")){
@@ -517,15 +530,19 @@ public final class TunnelService extends Service implements Bridge {
     @Override public String call(String name,String args){
         if(!active)return fail("Session stopped");
         boolean diagnostic=name.equals("device_info")||name.equals("agent_info")||name.equals("system_status");
-        return dispatch(name,args,diagnostic);
+        if(diagnostic)return dispatch(name,args,true,0);
+        long id=callSeq.incrementAndGet();
+        trace("received "+id+" "+(name.matches("[a-z_]{1,48}")?name:"unknown"));
+        return dispatch(name,args,false,id);
     }
-    private String dispatch(String name,String args,boolean diagnostic){
+    private String dispatch(String name,String args,boolean diagnostic,long id){
         Future<String> f;
         // Record the worker at dispatch, not at queue submission or timeout.
         // A queued call must not kill another call's worker or a new activation.
         java.util.concurrent.atomic.AtomicReference<LocalShellClient> dispatchedLocal=new java.util.concurrent.atomic.AtomicReference<>();
         boolean project=SculptAccess.nativeTool(name);
         try {f=(diagnostic?diagnostics:project?projects:commands).submit(()->{
+            if(!diagnostic)trace("start "+id);
             if(!diagnostic&&!project)dispatchedLocal.set(localShell);
             if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
             if(project){projectStarted=SystemClock.elapsedRealtime();projectTask=name;}
@@ -533,15 +550,20 @@ public final class TunnelService extends Service implements Bridge {
             try{return execute(name,new JSONObject(args));}
             finally{if(project)projectTask="";else if(!diagnostic)operation="";}
         });}
-        catch(RejectedExecutionException e){return fail("Session stopped");}
+        catch(RejectedExecutionException e){trace("rejected "+id);return fail("Session stopped");}
         int timeout=25;
         if(name.startsWith("sculpt_")||name.equals("adb_install")||name.equals("adb_push")||name.equals("ui_batch")||name.equals("ui_snapshot")||name.equals("ui_observe"))timeout=90;
         else if(name.equals("adb_shell")){try{timeout=Math.max(1,Math.min(90,new JSONObject(args).optInt("timeout_seconds",30)));}catch(Exception ignored){}}
-        try{return f.get(timeout,TimeUnit.SECONDS);}
-        catch(TimeoutException e){if(!diagnostic)timeouts++;f.cancel(true);closeLocalIfSame(dispatchedLocal.get());if(name.startsWith("ui_")||name.equals("get_ui_tree"))closeFastUi();if(project)return fail("Project timeout. Inspect sculpt_status. Do not replay.");return fail("ADB operation timed out. Check result before retrying. The transport may recover automatically; the command is not replayed.");}
-        catch(CancellationException e){return fail("Session stopped; check outcome before retrying");}
-        catch(InterruptedException e){f.cancel(true);Thread.currentThread().interrupt();return fail("Interrupted");}
+        try{
+            String result=f.get(timeout,TimeUnit.SECONDS);
+            if(!diagnostic)trace("returned "+id+(project?" "+projectRoute:""));
+            return result;
+        }
+        catch(TimeoutException e){if(!diagnostic){timeouts++;trace("timeout "+id);}f.cancel(true);closeLocalIfSame(dispatchedLocal.get());if(name.startsWith("ui_")||name.equals("get_ui_tree"))closeFastUi();if(project)return fail("Project timeout. Inspect sculpt_status. Do not replay.");return fail("ADB operation timed out. Check result before retrying. The transport may recover automatically; the command is not replayed.");}
+        catch(CancellationException e){trace("canceled "+id);return fail("Session stopped; check outcome before retrying");}
+        catch(InterruptedException e){trace("interrupted "+id);f.cancel(true);Thread.currentThread().interrupt();return fail("Interrupted");}
         catch(ExecutionException e){
+            trace("exception "+id);
             Throwable cause=e.getCause();String msg=cause.getMessage();
             if(cause instanceof android.os.DeadObjectException||cause instanceof TimeoutException)
                 closeLocalIfSame(dispatchedLocal.get());
@@ -552,7 +574,13 @@ public final class TunnelService extends Service implements Bridge {
     private String execute(String name,JSONObject a)throws Exception{
         if(!active)throw new IOException("Stopped");
         if(name.equals("agent_info"))return ok(new AdbOperations(this,null).agentInfo().toString());
-        if(name.equals("system_status"))return ok(systemStatus().toString());
+        if(name.equals("system_status")){
+            JSONObject result=systemStatus();
+            if(a.optBoolean("trace",false)){
+                synchronized(traceEvents){result.put("transport_trace",new JSONArray(traceEvents));}
+            }
+            return ok(result.toString());
+        }
         if(name.equals("app_info"))return ok(appInfo(a.getString("package")).toString());
         if(name.equals("device_info")){
             Boolean sample=AdbStatus.snapshot();

@@ -11,15 +11,15 @@ import (
 type workflow struct{ name, commands string }
 
 var workflows = []workflow{
-	{"inspect", "frame_pick surface_pick surface_contact sculpt_sections uv_sheet view_closeup view_turntable"},
+	{"inspect", "frame_pick surface_pick surface_contact sculpt_sections brush_list uv_sheet view_closeup view_turntable"},
 	{"create", "part_append sculpt_loft reference_add reference_set reference_calibrate reference_hull sculpt_lid tube_from_curve"},
-	{"reshape", "sculpt_pin sculpt_handles sculpt_move surface_fit transform deform_relax"},
+	{"reshape", "sculpt_pin sculpt_handles sculpt_move surface_fit transform deform_relax place_parts tube_repath"},
 	{"sculpt", "stroke stroke_reference stroke_sequence brush_create brush_save brush_load brush_use brush_set_alpha"},
 	{"select", "part_select part_visibility part_solo part_show_all mask_clear mask_lasso mask_by_facegroup mask_invert"},
 	{"separate", "part_detach part_bisect part_split_groups part_split_masked"},
 	{"combine", "sculpt_merge_copy part_join_copy curve_bridge part_boolean solidify"},
 	{"refine", "sculpt_branch workspace_trim remesh qremesh mesh_fix subdiv_divide subdiv_level dyntopo micro_divide"},
-	{"detail", "surface_pattern detail_pass layer_add layer_set_weight micro_noise mane_lock mane_guide"},
+	{"detail", "surface_pattern detail_pass layer_add layer_set_weight micro_noise mane_lock mane_guide mane_groom"},
 	{"paint", "uv_auto uv_unwrap uv_pack texture_views texture_project texture_import texture_create"},
 	{"material", "material_recipe texture_channels texture_map_import mesh_maps bake micro_bake displace_map"},
 	{"validate", "asset_check mesh_check uv_info skeleton_info mesh_info"},

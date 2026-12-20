@@ -193,3 +193,16 @@ the shell transport when selected at the start of a request. After a timeout rea
 sculpt_status and inspect last_batch before continuing. The last selected route is
 reported as sculpt_transport (direct_binder or shell_binder). Cold launching the
 Activity still needs a live local shell. STOP detaches both transports.
+
+## 0.8.12
+
+One SculptForge writer can run during a file upload staged directly in
+`/data/local/tmp/`. Conflicting requests return busy before dispatch.
+Install, shell, UI and other destinations remain exclusive. Inspect status
+after a timeout and never automatically retry an edit.
+
+`system_status {"trace":true}` includes the last 64 in-memory transport events.
+Each entry begins with wall-clock milliseconds and elapsed milliseconds since
+boot. Receipt, worker start and return use a local sequence number. Return
+means Android handed a result to the SDK, not that the caller received it.
+The trace never contains command arguments, output, URLs or credentials.
