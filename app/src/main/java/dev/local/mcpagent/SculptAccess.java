@@ -8,6 +8,10 @@ final class SculptAccess {
             default -> false;
         };
     }
+    // Once chosen, loss of the selected endpoint must stop the batch.
+    static boolean routeAlive(boolean direct,boolean sameDirect,boolean sameWorker){
+        return direct?sameDirect:sameWorker;
+    }
     static boolean session(boolean active, boolean fullAdb, boolean localEnabled,
                            boolean sameWorker, boolean interrupted){
         return active && fullAdb && localEnabled && sameWorker && !interrupted;

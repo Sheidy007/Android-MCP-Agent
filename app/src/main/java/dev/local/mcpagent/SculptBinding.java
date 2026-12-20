@@ -12,9 +12,11 @@ final class SculptBinding {
     private final Context owner;
     private final Runnable changed, retry;
     private ServiceConnection registration;
-    private volatile boolean bound;
+    private volatile IBinder endpoint;
+    IBinder endpoint(){return endpoint;}
+    boolean current(ProjectChannel c){return c!=null&&c.peer==endpoint&&c.peer.isBinderAlive();}
     SculptBinding(Context owner,Runnable changed,Runnable retry){this.owner=owner;this.changed=changed;this.retry=retry;}
-    boolean connected(){return bound;}
+    boolean connected(){return endpoint!=null;}
     void attach(){
         if(registration!=null)return;
         Intent intent=new Intent("org.sculptforge.app.SCULPT_SESSION")
@@ -22,11 +24,11 @@ final class SculptBinding {
         ServiceConnection link=new ServiceConnection(){
             @Override public void onServiceConnected(ComponentName name,IBinder binder){
                 if(registration!=this)return;
-                bound=true;changed.run();
+                endpoint=binder;changed.run();
             }
             @Override public void onServiceDisconnected(ComponentName name){
                 if(registration!=this)return;
-                bound=false;changed.run(); // Android reconnects an existing binding.
+                endpoint=null;changed.run(); // Android reconnects an existing binding.
             }
             @Override public void onBindingDied(ComponentName name){
                 if(registration==this){detach();changed.run();retry.run();}
@@ -43,7 +45,7 @@ final class SculptBinding {
     }
     void detach(){
         ServiceConnection old=registration;
-        registration=null;bound=false;
+        registration=null;endpoint=null;
         if(old!=null)try{owner.unbindService(old);}catch(RuntimeException ignored){}
     }
 }

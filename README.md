@@ -181,3 +181,15 @@ On sculpt_status only, start_if_closed=true allows one explicit activity launch 
 Build 39 aligns the 15 advertised task groups with executable commands. The legacy @rig lookup remains available through sculpt_help.
 
 Build 40 adds inspect → view_turntable. On SculptForge mcp.18+, use passes=true with yaw and elevation for color, clay and active wireframe under one camera. For topology diagnostics use validate → mesh_check with quality=true.
+
+### 0.8.11 • SculptForge mcp.25
+
+In a running authorized local session with Full ADB enabled, the agent verifies the
+SculptForge release signing certificate and the Project.v1 interface before
+dispatch. SculptForge verifies the agent UID, user, package and signing certificate
+on every transaction. Project RPC runs on a separate serial queue. A shell restart
+does not change the endpoint of an in-flight edit. Legacy builds can still use
+the shell transport when selected at the start of a request. After a timeout read
+sculpt_status and inspect last_batch before continuing. The last selected route is
+reported as sculpt_transport (direct_binder or shell_binder). Cold launching the
+Activity still needs a live local shell. STOP detaches both transports.

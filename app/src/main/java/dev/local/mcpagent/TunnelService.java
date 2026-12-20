@@ -41,7 +41,7 @@ public final class TunnelService extends Service implements Bridge {
         for(long delay:new long[]{1000,4000,12000})main.postDelayed(this::bindSculptIfActive,delay);
     }
     private void bindSculptIfActive(){
-        if(active&&allowShell&&localRecovery.enabled()&&localAlive())sculptBinding.attach();
+        if(active&&allowShell&&localRecovery.enabled())sculptBinding.attach();
     }
     static String backgroundDescription(){
         TunnelService s=instance;
@@ -241,9 +241,9 @@ public final class TunnelService extends Service implements Bridge {
     static String transportDetails(){
         TunnelService s=instance;
         if(s==null)return "";
-        String task=s.operation;
+        String task=s.projectTask.isEmpty()?s.operation:s.projectTask;
         return "\nВосстановлений Shell: "+s.localRestarts+" · Таймаутов: "+s.timeouts+
-            (task.isEmpty()?"":"\n"+task+" · "+Math.max(0,SystemClock.elapsedRealtime()-s.operationStarted)/1000+" с");
+            (task.isEmpty()?"":"\n"+task+" · "+Math.max(0,SystemClock.elapsedRealtime()-(s.projectTask.isEmpty()?s.operationStarted:s.projectStarted))/1000+" с");
     }
     private volatile PowerManager.WakeLock wakeLock;
     static boolean backgroundHeld(){
@@ -254,7 +254,7 @@ public final class TunnelService extends Service implements Bridge {
     static String shortActivity(){
         TunnelService s=instance;
         if(s==null||!s.active)return "Сессия остановлена";
-        String task=s.operation;
+        String task=s.projectTask.isEmpty()?s.operation:s.projectTask;
         return (task.isEmpty()?"Нет активных команд":task)+" · Таймаутов: "+s.timeouts;
     }
     private volatile long lastAdbAttempt=0;
@@ -266,7 +266,7 @@ public final class TunnelService extends Service implements Bridge {
     @Override public IBinder onBind(Intent i){return null;}
     @Override public void onCreate(){
         super.onCreate();instance=this;commands.setRemoveOnCancelPolicy(true);
-        commands.execute(()->sculpt.attach(getNoBackupFilesDir()));
+        projects.execute(()->sculpt.attach(getNoBackupFilesDir()));
         NotificationChannel c=new NotificationChannel(CHANNEL,"ADB / MCP session",NotificationManager.IMPORTANCE_LOW);
         getSystemService(NotificationManager.class).createNotificationChannel(c);
     }
@@ -327,7 +327,7 @@ public final class TunnelService extends Service implements Bridge {
             wakeLock.setReferenceCounted(false);wakeLock.acquire();
         }catch(RuntimeException e){end("Не удалось удерживать активную сессию");return START_NOT_STICKY;}
         registerScreenRecovery();
-        if(startAll)commands.execute(()->startLocalNow(true));
+        if(startAll){bindSculptIfActive();commands.execute(()->startLocalNow(true));}
         commands.scheduleWithFixedDelay(()->{
             try{maintainLocalTransport();}
             catch(RuntimeException|LinkageError e){
@@ -471,7 +471,7 @@ public final class TunnelService extends Service implements Bridge {
         main.removeCallbacksAndMessages(null);
         Session s=session;if(s!=null)s.stop();
         closeLocal();closeFastUi();
-        for(ExecutorService pool:new ExecutorService[]{commands,diagnostics,tunnel})
+        for(ExecutorService pool:new ExecutorService[]{projects,commands,diagnostics,tunnel})
             for(Runnable queued:pool.shutdownNow())if(queued instanceof Future<?> f)f.cancel(false);
         releaseWakeLock();
         super.onDestroy();
@@ -508,6 +508,11 @@ public final class TunnelService extends Service implements Bridge {
             default->code.matches("http_[1-5][0-9]{2}")?"OpenAI HTTP "+code.substring(5):"Неизвестная ошибка SDK";
         };
     }
+    // Project journal has one writer even while the ADB watchdog is reconnecting.
+    private final ThreadPoolExecutor projects=new ThreadPoolExecutor(1,1,0,TimeUnit.MILLISECONDS,
+        new ArrayBlockingQueue<>(8),r->new Thread(r,"SculptForge-projects"));
+    private volatile String projectRoute="idle",projectTask="";
+    private volatile long projectStarted;
     private final SculptClient sculpt = new SculptClient();
     @Override public String call(String name,String args){
         if(!active)return fail("Session stopped");
@@ -519,19 +524,21 @@ public final class TunnelService extends Service implements Bridge {
         // Record the worker at dispatch, not at queue submission or timeout.
         // A queued call must not kill another call's worker or a new activation.
         java.util.concurrent.atomic.AtomicReference<LocalShellClient> dispatchedLocal=new java.util.concurrent.atomic.AtomicReference<>();
-        try {f=(diagnostic?diagnostics:commands).submit(()->{
-            if(!diagnostic)dispatchedLocal.set(localShell);
+        boolean project=SculptAccess.nativeTool(name);
+        try {f=(diagnostic?diagnostics:project?projects:commands).submit(()->{
+            if(!diagnostic&&!project)dispatchedLocal.set(localShell);
             if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
-            if(!diagnostic){operationStarted=SystemClock.elapsedRealtime();operation=name;}
+            if(project){projectStarted=SystemClock.elapsedRealtime();projectTask=name;}
+            else if(!diagnostic){operationStarted=SystemClock.elapsedRealtime();operation=name;}
             try{return execute(name,new JSONObject(args));}
-            finally{if(!diagnostic)operation="";}
+            finally{if(project)projectTask="";else if(!diagnostic)operation="";}
         });}
         catch(RejectedExecutionException e){return fail("Session stopped");}
         int timeout=25;
         if(name.startsWith("sculpt_")||name.equals("adb_install")||name.equals("adb_push")||name.equals("ui_batch")||name.equals("ui_snapshot")||name.equals("ui_observe"))timeout=90;
         else if(name.equals("adb_shell")){try{timeout=Math.max(1,Math.min(90,new JSONObject(args).optInt("timeout_seconds",30)));}catch(Exception ignored){}}
         try{return f.get(timeout,TimeUnit.SECONDS);}
-        catch(TimeoutException e){if(!diagnostic)timeouts++;f.cancel(true);closeLocalIfSame(dispatchedLocal.get());if(name.startsWith("ui_")||name.equals("get_ui_tree"))closeFastUi();return fail("ADB operation timed out. Check result before retrying. The transport may recover automatically; the command is not replayed.");}
+        catch(TimeoutException e){if(!diagnostic)timeouts++;f.cancel(true);closeLocalIfSame(dispatchedLocal.get());if(name.startsWith("ui_")||name.equals("get_ui_tree"))closeFastUi();if(project)return fail("Project timeout. Inspect sculpt_status. Do not replay.");return fail("ADB operation timed out. Check result before retrying. The transport may recover automatically; the command is not replayed.");}
         catch(CancellationException e){return fail("Session stopped; check outcome before retrying");}
         catch(InterruptedException e){f.cancel(true);Thread.currentThread().interrupt();return fail("Interrupted");}
         catch(ExecutionException e){
@@ -560,7 +567,7 @@ public final class TunnelService extends Service implements Bridge {
                 +"; transport="+(localAlive()?"binder":connected?"adb":"none"));
         }
         LocalAdb adb=LocalAdb.get();
-        if(!localAlive()&&!ensureAdb(adb))return fail(localRecovery.enabled()?"Local shell recovery pending; ADB unavailable. Enable wireless debugging and restore paired ADB.":"Local shell inactive; ADB disconnected. Activate locally with Wi-Fi.");
+        if(!SculptAccess.nativeTool(name)&&!localAlive()&&!ensureAdb(adb))return fail(localRecovery.enabled()?"Local shell recovery pending; ADB unavailable. Enable wireless debugging and restore paired ADB.":"Local shell inactive; ADB disconnected. Activate locally with Wi-Fi.");
         if(name.startsWith("adb_")){
             if(!allowShell)return fail("Enable Full ADB access on the phone and reconnect");
             AdbOperations ops=operations(adb);
@@ -576,7 +583,14 @@ public final class TunnelService extends Service implements Bridge {
             main.post(this::bindSculptIfActive);
             LocalShellClient worker=localShell;
             if(!allowShell)return fail("Full ADB access required");
-            if(worker==null||!worker.isAlive())return fail("Activate local shell for SculptForge tools");
+            if(!localRecovery.enabled())return fail("Start an authorized local session first");
+            ProjectChannel channel=ProjectChannel.discover(this,sculptBinding.endpoint());
+            java.util.function.BooleanSupplier current=()->SculptAccess.session(active,allowShell,localRecovery.enabled(),
+                SculptAccess.routeAlive(channel!=null,sculptBinding.current(channel),worker!=null&&worker==localShell&&worker.isAlive()),
+                Thread.currentThread().isInterrupted());
+            if(!current.getAsBoolean())return fail("Project channel unavailable. Check local session.");
+            projectRoute=channel!=null?"direct_binder":"shell_binder";
+            SculptClient.Transport route=(method,line)->channel!=null?channel.call(method,line,current):worker.sculpt(method,line);
             ActivityManager.MemoryInfo memory=new ActivityManager.MemoryInfo();
             getSystemService(ActivityManager.class).getMemoryInfo(memory);
             int thermal=getSystemService(PowerManager.class).getCurrentThermalStatus();
@@ -584,23 +598,25 @@ public final class TunnelService extends Service implements Bridge {
                 && !a.has("recent") && a.optInt("size",384)>256;
             if(scaled)a.put("size",256);
             String result=sculpt.run(name,a,(method,line)->{
-                if(!sculptSession(worker))
+                if(!current.getAsBoolean())
                     throw new IOException("Project session changed or interrupted. Inspect status before continuing.");
                 try {
-                    return worker.sculpt(method,line);
+                    return route.call(method,line);
                 } catch(IOException error) {
                     // Only retry listener discovery after a definite negative answer.
                     // Never retry a send, a timed out open or an interrupted edit.
                     if(!"open".equals(method) || !"sculpt_status".equals(name) || !a.optBoolean("start_if_closed")
-                        || !String.valueOf(error.getMessage()).contains("Live is not listening") || !sculptSession(worker))
+                        || !String.valueOf(error.getMessage()).contains("Live is not listening") || !current.getAsBoolean())
                         throw error;
+                    if(worker==null||worker!=localShell||!worker.isAlive())
+                        throw new IOException("Open SculptForge once. Cold start needs the local shell.");
                     AdbOperations.RawResult launch=worker.shell(
                         "am start --user current -n org.sculptforge.app/.SculptForgeActivity",4096,4,true);
                     if(launch.exit!=0)throw new IOException("Android declined SculptForge startup. Check the device.");
                     for(int attempt=0;attempt<16;attempt++){
                         Thread.sleep(350);
-                        if(!sculptSession(worker))throw new IOException("Session changed during startup");
-                        try{return worker.sculpt("open","");}
+                        if(!current.getAsBoolean())throw new IOException("Session changed during startup");
+                        try{return route.call("open","");}
                         catch(IOException e){
                             if(!String.valueOf(e.getMessage()).contains("Live is not listening"))throw e;
                         }
@@ -608,7 +624,7 @@ public final class TunnelService extends Service implements Bridge {
                     throw new IOException("SculptForge listener unavailable. Check AI Live and Android lock state. No edit sent.");
                 }
             });
-            if(!sculptSession(worker))return fail("Session changed. Check scene before continuing.");
+            if(!current.getAsBoolean())return fail("Session changed. Check scene before continuing.");
             if(name.equals("sculpt_status")||scaled){
                 JSONObject envelope=new JSONObject(result);
                 if(envelope.optBoolean("ok")){
@@ -621,7 +637,7 @@ public final class TunnelService extends Service implements Bridge {
                         JSONObject data=new JSONObject(message);
                         data.put("available_memory_mb",memory.availMem/(1024*1024)).put("thermal_status",thermal)
                             .put("screen_interactive",getSystemService(PowerManager.class).isInteractive())
-                            .put("sculpt_service_bound",sculptBinding.connected());
+                            .put("sculpt_service_bound",sculptBinding.connected()).put("sculpt_transport",projectRoute);
                         if(scaled)data.put("quality",hint);
                         message=data.toString();
                     }
@@ -716,8 +732,8 @@ public final class TunnelService extends Service implements Bridge {
             .put("storage_total_bytes",fs.getTotalBytes()).put("uptime_ms",SystemClock.elapsedRealtime())
             .put("network_transports",transports).put("internet_validated",nc!=null&&nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED))
             .put("local_shell",localAlive()).put("mcp_ready",ready)
-            .put("sculpt_service_bound",sculptBinding.connected()).put("screen_interactive",getSystemService(PowerManager.class).isInteractive())
-            .put("active_tool",operation).put("active_ms",operation.isEmpty()?0:Math.max(0,SystemClock.elapsedRealtime()-operationStarted))
+            .put("sculpt_service_bound",sculptBinding.connected()).put("sculpt_transport",projectRoute).put("screen_interactive",getSystemService(PowerManager.class).isInteractive())
+            .put("active_tool",projectTask.isEmpty()?operation:projectTask).put("active_ms",projectTask.isEmpty()&&operation.isEmpty()?0:Math.max(0,SystemClock.elapsedRealtime()-(projectTask.isEmpty()?operationStarted:projectStarted)))
             .put("command_timeouts",timeouts).put("local_restarts",localRestarts).put("last_recovery_ms",lastRecoveryMs);
     }
     private JSONObject appInfo(String p)throws Exception{
@@ -813,10 +829,6 @@ public final class TunnelService extends Service implements Bridge {
     }
     private void closeFastUi(){
         FastUiClient c=fastUi;fastUi=null;workerReady=false;if(c!=null)c.close();
-    }
-    private boolean sculptSession(LocalShellClient worker){
-        return SculptAccess.session(active,allowShell,localRecovery.enabled(),
-            worker!=null&&worker==localShell&&worker.isAlive(),Thread.currentThread().isInterrupted());
     }
     private boolean uiAllowed(){
         return active&&!getSystemService(KeyguardManager.class).isKeyguardLocked()
