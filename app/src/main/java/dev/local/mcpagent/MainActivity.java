@@ -38,12 +38,12 @@ public final class MainActivity extends Activity {
         super.onCreate(state);
         Window w=getWindow();w.setStatusBarColor(BG);w.setNavigationBarColor(BG);
         w.getDecorView().setSystemUiVisibility(0);
-        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setClipToPadding(false);
+        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setClipToPadding(true);
         scroll.setVerticalScrollBarEnabled(false);
         root=vertical();root.setPadding(dp(20),dp(12),dp(20),dp(24));
-        root.setOnApplyWindowInsetsListener((v,insets)->{
+        scroll.setOnApplyWindowInsetsListener((v,insets)->{
             android.graphics.Insets i=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.ime());
-            v.setPadding(dp(20),dp(12)+i.top,dp(20),dp(24)+i.bottom);
+            v.setPadding(i.left,i.top,i.right,i.bottom);
             return insets;
         });
         scroll.addView(root);
@@ -376,10 +376,13 @@ public final class MainActivity extends Activity {
         @Override public int getOpacity(){return android.graphics.PixelFormat.TRANSLUCENT;}
     }
     private TextView statusTile(String label,LinearLayout row){
-        LinearLayout tile=vertical();tile.setGravity(Gravity.CENTER);tile.setPadding(dp(4),dp(14),dp(4),dp(14));tile.setBackground(shape(SURFACE,20,0));
-        row.addView(tile,new LinearLayout.LayoutParams(0,-2,1));
-        tile.addView(text(label,14,INK,true));space(tile,5);
-        TextView result=text("○ Нет связи",12,MUTED,false);result.setGravity(Gravity.CENTER);tile.addView(result);return result;
+        LinearLayout tile=vertical();tile.setGravity(Gravity.CENTER);tile.setPadding(dp(8),dp(14),dp(8),dp(14));tile.setBackground(shape(SURFACE,20,0));
+        row.addView(tile,new LinearLayout.LayoutParams(0,-1,1));
+        TextView title=text(label,14,INK,true);
+        title.setGravity(Gravity.CENTER);
+        tile.addView(title,new LinearLayout.LayoutParams(-1,-2));
+        space(tile,5);
+        TextView result=text("○ Нет связи",12,MUTED,false);result.setGravity(Gravity.CENTER);tile.addView(result,new LinearLayout.LayoutParams(-1,-2));return result;
     }
     private TextView action(String s,int bg,int fg,Runnable run){
         TextView v=text(s,15,fg,true);v.setGravity(Gravity.CENTER);v.setMinHeight(dp(48));v.setPadding(dp(12),dp(8),dp(12),dp(8));
