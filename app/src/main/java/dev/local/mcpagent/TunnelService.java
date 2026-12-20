@@ -34,7 +34,12 @@ public final class TunnelService extends Service implements Bridge {
     private volatile boolean manageAdb=false;
     // Only enabled by Connect all or an explicit local activation in this
     // running foreground session. Never persisted, never enabled by MCP-only.
-    private final SculptBinding sculptBinding=new SculptBinding(this,this::refreshNote);
+    private final SculptBinding sculptBinding=new SculptBinding(this,this::refreshNote,this::scheduleSculptRebind);
+    private void scheduleSculptRebind(){
+        // Android invalidates a binding during a package upgrade. Retry registration,
+        // but never start an Activity or replay pending commands.
+        for(long delay:new long[]{1000,4000,12000})main.postDelayed(this::bindSculptIfActive,delay);
+    }
     private void bindSculptIfActive(){
         if(active&&allowShell&&localRecovery.enabled()&&localAlive())sculptBinding.attach();
     }

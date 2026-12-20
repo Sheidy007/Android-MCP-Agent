@@ -161,3 +161,13 @@ Use a fresh batch_id and expected_version, and supply expected_part_id on surfac
 * Use sculpt_review with `{"survey":true}` to receive seven neutral views as three sheets. Each response must match the same version. Inspect every tile before submitting a receipt. Crops cannot earn credit.
 * Use `{"delta":true,"watch":true,"wait_ms":3000,"timing":true}` for a single preview. Subsequent calls conditionally poll up to ten times and send a full image, a changed rectangle or an unchanged response. Keep the previous image. For a crop use (crop_x+x)/size and (crop_y+y)/size when picking a pixel. Omit delta for a full frame.
 * Use `{"references":"0 1","markers":true}` for landmarks. Query @inspect for surface_contact. After any timeout inspect status before deciding what to do.
+
+### 0.8.8 build 37 • SculptForge mcp.12
+
+The 15 executable task names are observe, inspect, create, reshape, sculpt, select, separate, combine, refine, detail, paint, material, validate, checkpoint and finish. The five original sculpt_* calls remain available. All actions use the same permissions, current catalog and durable journal.
+
+Use observe with `{"references":"0 1 2","focus":1,"zoom":3,"markers":true}` for a single workspace image with an extra detail row. For an edit send a unique batch_id, version and part_id from sculpt_status, a tool from the chosen task and its args. Example for reshape after a current hit
+```json
+{"batch_id":"anchor-01","version":"<current>","part_id":7,"tool":"sculpt_pin","args":{"label":"rim","pick_id":"<current hit>"},"brief":true}
+```
+A brief success returns ["ok", active_id, version] and the preview. Use full output for diagnostics and inspection. sculpt_status accepts since_version. A session may process up to 100 steps in a single sculpt_batch within 64 KB and the existing deadline. More than 12 requires an expected version, per-step part guards and a checkpoint. Partial completion is possible. Stop on missing replies, read status and inspect before continuing. A cold launch under keyguard can require opening SculptForge once after unlocking.

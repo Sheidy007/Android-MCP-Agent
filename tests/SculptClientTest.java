@@ -26,7 +26,7 @@ public final class SculptClientTest {
             if (request.getString("method").equals("tools/list")) {
                 lists++;
                 JSONArray tools = new JSONArray();
-                for (String name:new String[]{"sculpt_context","stroke","bad","viewport_multiview","reference_compare"}) {
+                for (String name:new String[]{"sculpt_context","sculpt_checkpoint","stroke","bad","viewport_multiview","reference_compare"}) {
                     JSONObject props = new JSONObject().put("radius",new JSONObject().put("type","number"));
                     if(name.equals("viewport_multiview"))props.put("if_version",new JSONObject().put("type","string")).put("base_frame",new JSONObject().put("type","string"));
                     if(name.equals("reference_compare")) {
@@ -47,7 +47,8 @@ public final class SculptClientTest {
                 }
                 JSONArray content = new JSONArray();
                 String message = "done";
-                if (tool.equals("project_timelapse")) {
+                if(tool.equals("sculpt_checkpoint"))message="checkpoint.sfproj";
+                else if (tool.equals("project_timelapse")) {
                     JSONObject args=params.getJSONObject("arguments");
                     if (args.getBoolean("status")) { polls++; message="saved Movies/SculptForge/test.mp4"; }
                     else { movies++; check(args.getInt("seconds")==15); message="running 1/450"; }
@@ -109,6 +110,14 @@ public final class SculptClientTest {
         check(new JSONObject(inspection.run("sculpt_review",patch,demo)).getBoolean("ok"));
         check(inspection.run("sculpt_review",patch,demo).contains("base_frame"));
         check(!inspection.run("sculpt_review",patch.put("views","right"),demo).contains("base_frame"));
+        SculptClient many=new SculptClient();
+        Fake sequence=new Fake();
+        JSONArray entries=new JSONArray();
+        for(int i=0;i<100;i++)entries.put(new JSONObject().put("tool","stroke").put("expected_part_id",7));
+        JSONObject hundred=new JSONObject().put("expected_version","v0").put("batch_id","hundred").put("steps",entries);
+        check(new JSONObject(many.run("sculpt_batch",hundred,sequence)).getBoolean("ok")&&sequence.calls==100);
+        check(!new JSONObject(many.run("sculpt_batch",hundred,sequence)).getBoolean("ok")&&sequence.calls==100);
+        check(many.run("sculpt_status",new JSONObject().put("since_version","v100"),sequence).contains("unchanged"));
         SculptClient watcher=new SculptClient();
         Fake feed=new Fake();
         JSONObject watch=new JSONObject().put("watch",true);

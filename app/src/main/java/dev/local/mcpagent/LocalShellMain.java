@@ -133,6 +133,8 @@ public final class LocalShellMain {
                 if(method.equals("status")&&result.getInt("sculptProtocol")!=1)
                     throw new IOException("Update SculptForge ADB bridge");
                 String state=result.getBoolean("pending")?"pending":result.getString("status","error");
+                if(method.equals("open")&&state.equals("error"))
+                    throw new IOException("SculptForge Live is not listening. After a cold start open SculptForge once and check status. Do not replay commands.");
                 out.write(state.getBytes(StandardCharsets.UTF_8));
                 return;
             }

@@ -10,10 +10,10 @@ import android.os.IBinder;
 final class SculptBinding {
     private static final String PKG="org.sculptforge.app";
     private final Context owner;
-    private final Runnable changed;
+    private final Runnable changed, retry;
     private ServiceConnection registration;
     private volatile boolean bound;
-    SculptBinding(Context owner,Runnable changed){this.owner=owner;this.changed=changed;}
+    SculptBinding(Context owner,Runnable changed,Runnable retry){this.owner=owner;this.changed=changed;this.retry=retry;}
     boolean connected(){return bound;}
     void attach(){
         if(registration!=null)return;
@@ -29,7 +29,7 @@ final class SculptBinding {
                 bound=false;changed.run(); // Android reconnects an existing binding.
             }
             @Override public void onBindingDied(ComponentName name){
-                if(registration==this){detach();changed.run();}
+                if(registration==this){detach();changed.run();retry.run();}
             }
             @Override public void onNullBinding(ComponentName name){
                 if(registration==this){detach();changed.run();}

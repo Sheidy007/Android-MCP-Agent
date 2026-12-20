@@ -139,7 +139,7 @@ func (s *Session) Run(tunnelID,apiKey,organizationID string,bridge Bridge) error
 	if bridge==nil || s.ctx.Err()!=nil {return errors.New("session canceled or bridge unavailable")}
 	if !tunnelIDPattern.MatchString(tunnelID) { return errors.New("TUNNEL:invalid_id") }
 	if strings.TrimSpace(apiKey)=="" { return errors.New("TUNNEL:missing_key") }
-	server:=mcp.NewServer(&mcp.Implementation{Name:"android-mcp-agent",Version:"0.8.6"},nil)
+	server:=mcp.NewServer(&mcp.Implementation{Name:"android-mcp-agent",Version:"0.8.8"},nil)
 	calls:=make(chan struct{},1)
 	diagnostics:=make(chan struct{},2)
 	for _,spec:=range tools{
@@ -167,14 +167,17 @@ func (s *Session) Run(tunnelID,apiKey,organizationID string,bridge Bridge) error
 			limit:=4096
 			if spec.name=="adb_shell"||spec.name=="adb_install"{limit=16384}
 			if spec.name=="adb_push"{limit=1450000}
-			if spec.name=="sculpt_batch"{limit=64000}
+			if spec.name=="sculpt_batch"||workflowCommands(spec.name)!=nil{limit=64000}
 			if spec.name=="ui_batch"{limit=95000}
 			if len(args)>limit||!json.Valid(args){return failed("invalid arguments"),nil}
-			raw:=bridge.Call(spec.name,string(args))
+			target,payload,brief,routeErr:=routeWorkspace(spec.name,args)
+            if routeErr!=nil||len(payload)>limit{return failed("Invalid workspace command or payload size"),nil}
+            raw:=bridge.Call(target,string(payload))
 			if s.ctx.Err()!=nil||ctx.Err()!=nil{return failed("session inactive"),nil}
 			var r reply
 			if err:=json.Unmarshal([]byte(raw),&r);err!=nil{return failed("Android returned an invalid result"),nil}
 			if !r.OK{return failed(r.Message),nil}
+            if brief{r.Message=shortAcknowledgement(r.Message)}
 			content:=[]mcp.Content{&mcp.TextContent{Text:r.Message}}
 			if r.Image!=""{
 				if (spec.name!="get_screen"&&spec.name!="ui_capture"&&spec.name!="get_node_screen")||r.MIME!="image/jpeg"||len(r.Image)>3_000_000{return failed("invalid image payload"),nil}
@@ -183,7 +186,7 @@ func (s *Session) Run(tunnelID,apiKey,organizationID string,bridge Bridge) error
 				content=append(content,&mcp.ImageContent{Data:image,MIMEType:r.MIME})
 			}
             if len(r.Images)>0{
-                mime,maxBytes:=frameLimits(spec.name)
+                mime,maxBytes:=frameLimits(target)
                 if mime==""||len(r.Images)>3{return failed("invalid frame response"),nil}
                 total:=0
                 for _,frame:=range r.Images{
