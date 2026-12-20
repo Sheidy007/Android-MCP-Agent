@@ -229,7 +229,18 @@ public final class TunnelService extends Service implements Bridge {
         return "\nВосстановлений Shell: "+s.localRestarts+" · Таймаутов: "+s.timeouts+
             (task.isEmpty()?"":"\n"+task+" · "+Math.max(0,SystemClock.elapsedRealtime()-s.operationStarted)/1000+" с");
     }
-    private PowerManager.WakeLock wakeLock;
+    private volatile PowerManager.WakeLock wakeLock;
+    static boolean backgroundHeld(){
+        TunnelService s=instance;
+        PowerManager.WakeLock w=s==null?null:s.wakeLock;
+        return w!=null&&s.active&&w.isHeld();
+    }
+    static String shortActivity(){
+        TunnelService s=instance;
+        if(s==null||!s.active)return "Сессия остановлена";
+        String task=s.operation;
+        return (task.isEmpty()?"Нет активных команд":task)+" · Таймаутов: "+s.timeouts;
+    }
     private volatile long lastAdbAttempt=0;
     private static final long ADB_RETRY_MS=15000, FAST_ADB_RETRY_MS=2000;
     private static final String RESUME="resume_session";

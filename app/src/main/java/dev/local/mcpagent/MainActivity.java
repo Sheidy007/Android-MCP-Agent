@@ -21,11 +21,12 @@ public final class MainActivity extends Activity {
     private static final int BG=0xff0b1019, SURFACE=0xff171f2e, HIGH=0xff242e42,
         FIELD=0xff101724, INK=0xfff4f7ff, MUTED=0xffb6c3d8, PRIMARY=0xffb4c6ff,
         ON_PRIMARY=0xff102957, SECONDARY=0xff233554, LINE=0xff344155, GREEN=0xff63e4bf,
-        ERROR=0xffffb4ab, OFF=0xff97a9c2;
+        WAIT=0xffffcf88, OFF=0xff97a9c2;
     private static final ExecutorService io=Executors.newSingleThreadExecutor();
     private final Handler main=new Handler(Looper.getMainLooper());
     private LinearLayout root,advanced,manual,config,adbDetails;
     private TextView adbState,tunnelState,shellState,headline,primary,adbButton,diagnostic,saved,localButton,summary,manualButton,mcpButton;
+    private final TextView[] sections=new TextView[4];
     private ConnectionRing ring;
     private TextView ringDetail;
     private EditText tunnelId,key,port,pairPort,pin;
@@ -91,7 +92,7 @@ public final class MainActivity extends Activity {
         statusRow.addView(new Space(this),new LinearLayout.LayoutParams(stacked?1:dp(4),stacked?dp(4):1));
         tunnelState=statusTile("MCP",statusRow);
         statusRow.addView(new Space(this),new LinearLayout.LayoutParams(stacked?1:dp(4),stacked?dp(4):1));
-        shellState=statusTile("Shell",statusRow);hero.addView(statusRow);
+        shellState=statusTile("Shell",statusRow);hero.addView(statusRow,new LinearLayout.LayoutParams(-1,-2));
         space(hero,16);primary=action("Подключить всё",PRIMARY,ON_PRIMARY,this::primaryAction);
         primary.setMinHeight(dp(56));primary.setTextSize(17);hero.addView(primary,new LinearLayout.LayoutParams(-1,-2));
         summary=text("",13,MUTED,false);summary.setGravity(Gravity.CENTER);
@@ -203,11 +204,18 @@ public final class MainActivity extends Activity {
             online?"Shell не активен":TunnelService.ready?"Нет локального доступа":adbConnected?"MCP остановлен":"Запустите ADB, MCP и Shell";
         setLabel(headline,title);setLabel(ringDetail,hint);
         headline.setTextColor(INK);
-        setLabel(adbState,sample==null?"Проверка":adbConnected?"В сети":"Нет связи");adbState.setTextColor(adbConnected?GREEN:MUTED);
-        setLabel(tunnelState,TunnelService.ready?"В сети":running?"Запуск":"Стоп");
-        tunnelState.setTextColor(TunnelService.ready?GREEN:MUTED);
-        setLabel(shellState,local?"Активен":starting?"Запуск":"Стоп");
-        shellState.setTextColor(local?GREEN:starting?PRIMARY:MUTED);
+        boolean checking=sample==null;
+        boolean ready=TunnelService.ready;
+        String adb=checking?"Проверка":adbConnected?"В сети":"Нет связи";
+        String mcp=ready?"В сети":running?"Запуск":"Выключен";
+        String shell=local?"Активен":starting?"Запуск":"Неактивен";
+        showStatus(adbState,adb,Boolean.TRUE.equals(sample),checking);
+        showStatus(tunnelState,mcp,ready,running&&!ready);
+        showStatus(shellState,shell,local,starting&&!local);
+        sectionDetail(sections[0],"ADB · "+adb+"    Shell · "+shell);
+        sectionDetail(sections[1],ready?"Туннель подключён":running?"Подключение к OpenAI":"Туннель отключён");
+        sectionDetail(sections[2],TunnelService.backgroundHeld()?"Фоновая служба активна":"Фоновая служба выключена");
+        sectionDetail(sections[3],TunnelService.shortActivity());
         String detail="";
         if(local&&Boolean.FALSE.equals(sample))detail="Shell работает через Binder без ADB";
         else if(starting)detail=TunnelService.localStatus;
@@ -220,9 +228,11 @@ public final class MainActivity extends Activity {
         summary.setVisibility(detail.isEmpty()?View.GONE:View.VISIBLE);
         setLabel(primary,running?"Остановить всё":busy?"Подключение…":"Подключить всё");
         primary.setEnabled(running||!busy);
-        primary.setTextColor(running?ERROR:ON_PRIMARY);
+        primary.setTextColor(running?PRIMARY:ON_PRIMARY);
         if(primary.getTag()==null||!primary.getTag().equals(running)){
-            primary.setTag(running);primary.setBackground(buttonBackground(running?0xff412930:PRIMARY));
+            primary.setTag(running);primary.setBackground(running
+                ?new RippleDrawable(ColorStateList.valueOf(0x24b4c6ff),shape(0x001c293e,28,0xff718abb),shape(0xffffffff,28,0))
+                :buttonBackground(PRIMARY));
         }
         setLabel(mcpButton,running?"Остановить MCP":"Подключить только MCP");
         mcpButton.setEnabled(running||!busy);
@@ -235,6 +245,20 @@ public final class MainActivity extends Activity {
         localButton.setEnabled(!busy&&!starting&&!local&&running);
         setLabel(localButton,local?"Локальный shell активен":starting?"Активация…":running?"Активировать локальный shell":"Запусти MCP или всё");
         setLabel(diagnostic,"ADB: "+(sample==null?"проверка":adbConnected?"подключён":"не подключён")+"\nLocal IPC: "+(local?"активен":TunnelService.localStatus)+"\nТранспорт: "+(local?"Binder":adbConnected?"ADB":"нет")+"\nMCP: "+TunnelService.status+TunnelService.transportDetails()+(localMessage.isEmpty()?"":"\n"+localMessage));
+    }
+    private static void showStatus(TextView view,String label,boolean connected,boolean waiting){
+        setLabel(view,(connected?"✓ ":waiting?"◌ ":"○ ")+label);
+        view.setTextColor(connected?GREEN:waiting?WAIT:MUTED);
+    }
+    private static void sectionDetail(TextView header,String detail){
+        if(header==null)return;
+        String label=(String)header.getTag();
+        String display=label+"\n"+detail;
+        if(TextUtils.equals(header.getText(),display))return;
+        SpannableString copy=new SpannableString(display);
+        copy.setSpan(new android.text.style.ForegroundColorSpan(MUTED),label.length()+1,copy.length(),0);
+        copy.setSpan(new android.text.style.RelativeSizeSpan(.82f),label.length()+1,copy.length(),0);
+        header.setText(copy);
     }
     private static void setLabel(TextView view,String value){
         if(!android.text.TextUtils.equals(view.getText(),value))view.setText(value);
@@ -386,7 +410,7 @@ public final class MainActivity extends Activity {
         body.setVisibility(View.VISIBLE);
         TextView header=(TextView)((LinearLayout)body.getParent()).getChildAt(0);
         header.setCompoundDrawablesWithIntrinsicBounds(header.getCompoundDrawables()[0],null,new Chevron(this,true),null);
-        header.setContentDescription(label+", развёрнуто");
+        header.setStateDescription("Развёрнуто");
     }
     private LinearLayout fold(LinearLayout parent,String label,boolean expanded){
         LinearLayout card=panel(parent,22,SURFACE,5);
@@ -398,27 +422,19 @@ public final class MainActivity extends Activity {
             body.setVisibility(open?View.VISIBLE:View.GONE);
             TextView h=(TextView)card.getChildAt(0);
             h.setCompoundDrawablesWithIntrinsicBounds(h.getCompoundDrawables()[0],null,new Chevron(this,open),null);
-            h.setContentDescription(label+(open?", развёрнуто":", свёрнуто"));
+            h.setStateDescription(open?"Развёрнуто":"Свёрнуто");
         });
         header.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);header.setTextSize(15);header.setCompoundDrawablePadding(dp(8));
         int kind=label.startsWith("ADB")?0:label.startsWith("OpenAI")?1:label.startsWith("Работа")?2:3;
         if(parent==root){
-            String help=switch(kind){
-                case 0 -> "Поиск порта и сопряжение";
-                case 1 -> "Туннель, ключ и доступ к телефону";
-                case 2 -> "Батарея и восстановление связи";
-                default -> "Текущая команда и таймауты";
-            };
-            SpannableString copy=new SpannableString(label+"\n"+help);
-            copy.setSpan(new android.text.style.ForegroundColorSpan(MUTED),label.length()+1,copy.length(),0);
-            copy.setSpan(new android.text.style.RelativeSizeSpan(.82f),label.length()+1,copy.length(),0);
-            header.setText(copy);header.setTextSize(16);header.setLineSpacing(dp(3),1);
+            sections[kind]=header;header.setTag(label);
+            header.setTextSize(16);header.setLineSpacing(dp(3),1);
             header.setPadding(dp(12),dp(12),dp(12),dp(12));
         }
         header.setCompoundDrawablePadding(dp(14));
         header.setCompoundDrawablesWithIntrinsicBounds(parent==root?new SectionIcon(this,kind):null,null,new Chevron(this,expanded),null);
         header.setMinHeight(dp(54));
-        header.setContentDescription(label+(expanded?", развёрнуто":", свёрнуто"));
+        header.setStateDescription(expanded?"Развёрнуто":"Свёрнуто");
         card.addView(header,new LinearLayout.LayoutParams(-1,-2));
         card.addView(body);body.setVisibility(expanded?View.VISIBLE:View.GONE);
         return body;
@@ -459,7 +475,8 @@ public final class MainActivity extends Activity {
             surface.setCornerRadii(new float[]{a,a,b,b,b,b,a,a});
         }
         tile.setBackground(surface);
-        row.addView(tile,vertical?new LinearLayout.LayoutParams(-1,-2):new LinearLayout.LayoutParams(0,-1,1));
+        row.addView(tile,vertical?new LinearLayout.LayoutParams(-1,-2):new LinearLayout.LayoutParams(0,-2,1));
+        tile.setMinimumHeight(dp(72));
         TextView title=text(label,14,INK,true);
         title.setGravity(Gravity.CENTER);
         tile.addView(title,new LinearLayout.LayoutParams(-1,-2));
