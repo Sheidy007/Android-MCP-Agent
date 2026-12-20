@@ -472,6 +472,9 @@ final class SculptClient {
                     if(a.optBoolean("compact") && !requiresInspection() && last!=null && last.optBoolean("finished")){
                         JSONObject summary=new JSONObject();
                         for(String key:List.of("batch_id","completed","version","stopped","checkpoint","unknown"))if(last.has(key))summary.put(key,last.get(key));
+                        if(last.optBoolean("stopped"))
+                            for(String key:List.of("phase","step","tool","error"))
+                                if(last.has(key))summary.put(key,last.get(key));
                         context.put("last_batch",summary);
                     }else context.put("last_batch",last);
                     return response(true,context.put("last_recovery",recovered).toString(),images);
@@ -673,7 +676,9 @@ final class SculptClient {
         } catch(Exception failure) {
             String reason = failure instanceof IOException ? failure.getMessage() : failure.getClass().getSimpleName();
             if (report.has("progress")) {
-                last.put("stopped",true);
+                // A client may replace the failed tool reply with INVALID_ARGUMENT.
+                // Retain the failing operation alongside the confirmed prefix.
+                last.put("stopped",true).put("error",reason==null?"Failed":reason.substring(0,Math.min(320,reason.length())));
                 if (pendingId!=null) last.put("uncertain_rpc",pendingId).put("unknown",true);
                 else {
                     last.put("finished",true);

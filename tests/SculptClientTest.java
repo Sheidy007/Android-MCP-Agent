@@ -156,6 +156,10 @@ public final class SculptClientTest {
         String error = client.run("sculpt_batch",a,fake);
         check(fake.calls==3 && fake.reviews==1 && error.contains("Tool failed"));
         check(new JSONObject(new JSONObject(error).getString("message")).getJSONObject("progress").getInt("completed")==1);
+        JSONObject stopped=new JSONObject(new JSONObject(client.run("sculpt_status",new JSONObject().put("compact",true),fake))
+            .getString("message")).getJSONObject("last_batch");
+        check(stopped.getInt("step")==2 && stopped.getString("tool").equals("bad")
+            && stopped.getInt("completed")==1 && stopped.getString("error").contains("Tool failed"));
         fake.wrong=true;
         check(client.run("sculpt_batch",a.put("batch_id","c"),fake).contains("ID/version") && fake.calls==4);
         fake.wrong=false;
