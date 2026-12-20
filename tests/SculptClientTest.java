@@ -61,7 +61,7 @@ public final class SculptClientTest {
                     if(params.getJSONObject("arguments").optBoolean("sheet"))count=1;
                     for (int i=0;i<count;i++)
                         content.put(new JSONObject().put("type","image").put("mimeType","image/png").put("data","YWJj"));
-                } else if (tool.equals("sculpt_context")) message="{\"active_id\":7}";
+                } else if (tool.equals("sculpt_context")) message=new JSONObject().put("active_id",7).put("review",new JSONObject().put("version","v"+calls)).toString();
                 else {
                     calls++;
                     if (tool.equals("stroke")) check(params.getInt("expected_part_id")==7);
