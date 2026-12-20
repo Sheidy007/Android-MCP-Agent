@@ -17,6 +17,17 @@ final class SculptClient {
     private boolean unreadable, writing;
     private JSONObject structured;
     private String expected, deliveredVersion, inspectedStatus;
+    private String watchView="", watchVersion="";
+    private static String conciseReview(String raw) {
+        try {
+            JSONObject reply=new JSONObject(raw);
+            JSONArray frames=reply.optJSONArray("frames");
+            if(frames==null)return raw;
+            for(int i=0;i<frames.length();i++)frames.getJSONObject(i).remove("world_to_clip_columns");
+            reply.remove("cache_hits");reply.remove("render_ms");reply.remove("pack_ms");
+            return reply.toString();
+        }catch(Exception ignored){return raw;}
+    }
     private boolean requiresInspection(){
         return journal!=null && last!=null && last.optBoolean("unknown") && !last.optBoolean("inspected");
     }
@@ -85,7 +96,7 @@ final class SculptClient {
         }
         if ("open".equals(state)) return;
         check("closed".equals(state),"Bridge "+state+". Resolve the outstanding reply first. Do not resend.");
-        catalog.clear();delivered.clear();
+        catalog.clear();delivered.clear();watchVersion="";watchView="";
         check("open".equals(t.call("open","")), "Enable AI Live in SculptForge");
         JSONObject hello = new JSONObject(t.call("exchange",
             new JSONObject().put("hello","sculptforge-live").put("v",1).put("client","Android MCP").toString()));
@@ -194,12 +205,12 @@ final class SculptClient {
     }
 
     private static JSONObject review(JSONObject a) throws Exception {
-        String views = a.optString("views","front right three_quarter").trim();
+        String views = a.optString("views",a.optBoolean("compact")?"three_quarter":"front right three_quarter").trim();
         String[] list = views.split("\\s+");
         check(new HashSet<>(Arrays.asList(list)).size()==list.length,"Duplicate view");
         check(list.length<=3,"Choose up to three views");
         for (String item:list) check(VIEWS.contains(item),"Unknown view "+item);
-        int size = a.optInt("size",384);
+        int size = a.optInt("size",a.optBoolean("compact")?256:384);
         check(size>=256 && size<=512,"Size must be 256..512");
         JSONObject args=new JSONObject().put("views",views).put("size",size);
         for(String field:List.of("neutral","sheet")) if(a.has(field))args.put(field,a.getBoolean(field));
@@ -247,7 +258,15 @@ final class SculptClient {
         }
         check(content.length()>0,"Empty result");
         if ("viewport_multiview".equals(step.getString("tool")) && !params.getJSONObject("arguments").has("recent")) {
-            String views = params.getJSONObject("arguments").optString("views","front right three_quarter");
+            JSONObject request=params.getJSONObject("arguments");
+            if(request.has("if_version") && images.length()==prior){
+                JSONObject status=new JSONObject(message.toString());
+                String version=request.getString("if_version");
+                check(status.optBoolean("unchanged") && structured!=null && version.equals(structured.optString("version"))
+                    && version.equals(status.optString("version")),"Invalid unchanged response");
+                return status.toString(); // not an image, no inspection credit
+            }
+            String views = request.optString("views","front right three_quarter");
             check(images.length()-prior==(params.getJSONObject("arguments").optBoolean("sheet")?1:views.trim().split("\\s+").length),"Missing review image");
         }
         if("viewport_multiview".equals(step.getString("tool")) && structured!=null){
@@ -307,10 +326,27 @@ final class SculptClient {
                     return response(true,context.put("last_batch",last).put("last_recovery",recovered).toString(),images);
                 }
                 case "sculpt_review": {
+                    boolean watch=a.optBoolean("watch");
+                    if(watch){
+                        check(!a.has("recent"),"watch is for current previews only");
+                        a=new JSONObject(a.toString()).put("compact",true);
+                    }
                     JSONObject request=review(a);
+                    String viewKey=request.getJSONObject("args").toString();
+                    if(watch&&!requiresInspection()&&!watchVersion.isEmpty()&&watchView.equals(viewKey)){
+                        load(t);
+                        JSONObject tool=catalog.get("viewport_multiview");
+                        if(tool!=null&&tool.getJSONObject("inputSchema").getJSONObject("properties").has("if_version"))
+                            request.getJSONObject("args").put("if_version",watchVersion);
+                    }
                     if (a.has("recent")) request.put("args",new JSONObject().put("recent",a.getInt("recent")));
                     String result=execute(t,request,images);
-                    if(requiresInspection() && inspectedStatus!=null && !a.has("recent") &&
+                    if(watch&&images.length()>0){
+                        watchVersion=structured==null?"":structured.optString("version");
+                        watchView=viewKey;
+                    }
+                    if(a.optBoolean("compact"))result=conciseReview(result);
+                    if(images.length()>0 && requiresInspection() && inspectedStatus!=null && !a.has("recent") &&
                         inspectedStatus.equals(structured==null?"":structured.optString("version"))){
                         last.put("inspected",true).put("finished",true);
                         persist();
@@ -410,10 +446,25 @@ final class SculptClient {
             }
             if(!inspect){
                 last.put("phase","review").put("tool","viewport_multiview");
-                report.put("review",execute(t,capture,images));
+                String preview=execute(t,capture,images);
+                report.put("review",a.optBoolean("compact")?conciseReview(preview):preview);
             }
             last.put("phase","done").put("finished",true).put("finished_ms",System.currentTimeMillis());
             persist();
+            if(a.optBoolean("compact")){
+                // Compact only the outgoing successful report. Keep the durable log intact.
+                JSONObject progress=new JSONObject(last.toString());
+                for(String field:List.of("digest","started_ms","finished_ms","phase","tool","step"))progress.remove(field);
+                report.put("progress",progress);
+                for(int i=0;i<results.length();i++){
+                    JSONObject row=results.getJSONObject(i),state=row.optJSONObject("state");
+                    row.remove("ms");
+                    if(state!=null){
+                        row.put("version",state.optString("version"));
+                        if(i+1<results.length())row.remove("state");
+                    }
+                }
+            }
             return response(true,report.toString(),images);
         } catch(Exception failure) {
             String reason = failure instanceof IOException ? failure.getMessage() : failure.getClass().getSimpleName();

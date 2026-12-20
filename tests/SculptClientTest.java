@@ -28,6 +28,7 @@ public final class SculptClientTest {
                 JSONArray tools = new JSONArray();
                 for (String name:new String[]{"sculpt_context","stroke","bad","viewport_multiview"}) {
                     JSONObject props = new JSONObject().put("radius",new JSONObject().put("type","number"));
+                    if(name.equals("viewport_multiview"))props.put("if_version",new JSONObject().put("type","string"));
                     tools.put(new JSONObject().put("name",name).put("inputSchema",new JSONObject().put("properties",props)));
                 }
                 result.put("tools",tools);
@@ -46,6 +47,14 @@ public final class SculptClientTest {
                     if (args.getBoolean("status")) { polls++; message="saved Movies/SculptForge/test.mp4"; }
                     else { movies++; check(args.getInt("seconds")==15); message="running 1/450"; }
                 } else if (tool.equals("viewport_multiview")) {
+                    if(!params.has("expected_version")){
+                        result.put("structuredContent",new JSONObject().put("ok",true).put("version","v"+calls));
+                        if(("v"+calls).equals(params.getJSONObject("arguments").optString("if_version"))){
+                            content.put(new JSONObject().put("type","text").put("text",
+                                new JSONObject().put("unchanged",true).put("version","v"+calls).toString()));
+                            return reply.put("result",result.put("content",content).put("isError",false)).toString();
+                        }
+                    }
                     reviews++;
                     if (failReview) throw new IOException("capture failed");
                     int count=params.getJSONObject("arguments").getString("views").split(" ").length;
@@ -67,6 +76,16 @@ public final class SculptClientTest {
     }
 
     public static void main(String[] args) throws Exception {
+        SculptClient watcher=new SculptClient();
+        Fake feed=new Fake();
+        JSONObject watch=new JSONObject().put("watch",true);
+        check(new JSONObject(watcher.run("sculpt_review",watch,feed)).getJSONArray("images").length()==1);
+        JSONObject unchanged=new JSONObject(watcher.run("sculpt_review",watch,feed));
+        check(unchanged.getBoolean("ok")&&unchanged.getJSONArray("images").length()==0&&feed.reviews==1);
+        feed.calls++;
+        check(new JSONObject(watcher.run("sculpt_review",watch,feed)).getJSONArray("images").length()==1);
+        check(new JSONObject(watcher.run("sculpt_review",watch.put("views","right"),feed)).getJSONArray("images").length()==1);
+        check(new JSONObject(watcher.run("sculpt_review",new JSONObject(),feed)).getJSONArray("images").length()==3);
         SculptClient client = new SculptClient();
         Fake fake = new Fake();
         JSONObject edit = new JSONObject().put("tool","stroke").put("expected_part_id",7);

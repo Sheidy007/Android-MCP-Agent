@@ -143,3 +143,7 @@ Device regression checks after installing: observe an idle session, turn the scr
 ### 0.8.5 • Screen-off projects
 
 Open the intended project before locking. Start a Full ADB session with Connect all. During that session the foreground agent binds the SculptForge bridge service and keeps its existing partial CPU wake lock. The binding carries no commands, does not open an Activity and ends with STOP. Native status, help, edits, offscreen reviews and timelapse can continue. The phone UI tools still require an interactive, unlocked device. Full ADB is a separate, powerful permission that continues to work while locked. Use only with trusted clients. Battery saving, network loss, force-stop and process reclamation can interrupt work. After an interruption check sculpt_status, pending batch ID and sculpt_review before issuing a new operation. Never automatically repeat uncertain edits. A service binding is not evidence that a project is loaded.
+
+### 0.8.6 • Low-bandwidth previews
+
+Use sculpt_review with watch=true for repeated checks on the same view. Default is one 256px three-quarter view. With SculptForge mcp.3, unchanged versions return only a short status. Changing the angle, restarting the session or inspecting an uncertain edit forces a real image. This is request-based, not a continuous video connection. Omit watch to force a refresh. Use compact=true for sculpt_batch, sculpt_status and sculpt_review to reduce overhead. Specify views and size explicitly for detailed checks. Normal and strict reviews are still available.
