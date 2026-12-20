@@ -16,7 +16,9 @@ final class SculptClient {
     private File journal;
     private boolean unreadable, writing;
     private JSONObject structured;
-    private String expected;
+    private String expected, deliveredVersion;
+    private final Set<String> delivered=new TreeSet<>();
+    private static final Set<String> REQUIRED=Set.of("front","left","right","top","bottom","back","three_quarter");
 
     // No scene images, prompts, bridge credentials or unfiltered tool replies on disk.
     synchronized void attach(File dir) {
@@ -79,7 +81,7 @@ final class SculptClient {
         }
         if ("open".equals(state)) return;
         check("closed".equals(state),"Bridge "+state+". Resolve the outstanding reply first. Do not resend.");
-        catalog.clear();
+        catalog.clear();delivered.clear();
         check("open".equals(t.call("open","")), "Enable AI Live in SculptForge");
         JSONObject hello = new JSONObject(t.call("exchange",
             new JSONObject().put("hello","sculptforge-live").put("v",1).put("client","Android MCP").toString()));
@@ -117,7 +119,18 @@ final class SculptClient {
         load(t);
         String query = a.getString("query").trim().toLowerCase(Locale.ROOT);
         check(!query.isEmpty(),"Give a tool name or substring");
-        if (catalog.containsKey(query)) return catalog.get(query).toString();
+        if (catalog.containsKey(query)) {
+            JSONObject found=new JSONObject(catalog.get(query).toString());
+            switch(query) {
+                case "sculpt_move" -> found.put("example","pick_id from frame_pick, delta=0.01,0,0 radius=0.08 depth=0.04")
+                    .put("effect","Smooth local displacement. Stale pick or delta longer than radius is refused.");
+                case "sculpt_stage" -> found.put("example","strict=true stage=1 goal=Lion note=Inspect skull")
+                    .put("effect","Advance only after seven neutral views. Submit receipt, worst, next_edit and verified separately.");
+                case "frame_pick" -> found.put("example","frame_id from sculpt_review, u=0.5 v=0.45 radius=0.05")
+                    .put("effect","Preview only. Blocked if another part is in front. Isolate and review again.");
+            }
+            return found.toString();
+        }
         JSONArray matches = new JSONArray();
         for (String name : catalog.keySet()) {
             if (!name.contains(query)) continue;
@@ -157,7 +170,7 @@ final class SculptClient {
             };
             check(valid,name+"."+key+" expects "+type);
         }
-        if (Set.of("stroke","stroke_screen","stroke_reference","stroke_sequence","surface_pick","sculpt_move","sculpt_merge_copy","sculpt_lid","sculpt_card","frame_pick","sculpt_sections").contains(name))
+        if (Set.of("stroke","stroke_screen","stroke_reference","stroke_sequence","surface_pick","mane_guide","sculpt_landmark","sculpt_move","sculpt_merge_copy","sculpt_lid","sculpt_card","frame_pick","sculpt_sections").contains(name))
             check(step.has("expected_part_id"),"Set expected_part_id from sculpt_status for "+name);
         if (step.has("expected_part_id"))
             check(step.get("expected_part_id") instanceof Number n && n.longValue()>0 &&
@@ -206,6 +219,11 @@ final class SculptClient {
             } else throw new IOException("Unexpected content");
         }
         check(Boolean.FALSE.equals(result.opt("isError")),"Tool failed: "+message);
+        if(structured!=null){
+            check(Boolean.TRUE.equals(structured.opt("ok")) && structured.opt("version") instanceof String,
+                "Inconsistent structured result. Inspect status.");
+            structured.put("image_base64_bytes",bytes);
+        }
         if(expected!=null) {
             check(structured!=null && structured.optBoolean("ok") && !structured.optString("version").isEmpty(),
                 "Missing version confirmation. Inspect status.");
@@ -215,6 +233,13 @@ final class SculptClient {
         if ("viewport_multiview".equals(step.getString("tool")) && !params.getJSONObject("arguments").has("recent")) {
             String views = params.getJSONObject("arguments").optString("views","front right three_quarter");
             check(images.length()-prior==(params.getJSONObject("arguments").optBoolean("sheet")?1:views.trim().split("\\s+").length),"Missing review image");
+        }
+        if("viewport_multiview".equals(step.getString("tool")) && structured!=null){
+            JSONObject request=params.getJSONObject("arguments");
+            String version=structured.getString("version");
+            if(!version.equals(deliveredVersion)){deliveredVersion=version;delivered.clear();}
+            if(request.optBoolean("neutral") && !request.has("center") && !request.has("framing") && !request.has("recent"))
+                delivered.addAll(Arrays.asList(request.getString("views").trim().split("\\s+")));
         }
         return message.toString().trim();
     }
@@ -233,7 +258,7 @@ final class SculptClient {
             switch(name) {
                 case "sculpt_timelapse": {
                     JSONObject args=new JSONObject().put("seconds",a.optInt("seconds",15))
-                        .put("fps",a.optInt("fps",8)).put("status",a.optBoolean("status"));
+                        .put("accepted_only",a.optBoolean("accepted_only")).put("fps",a.optInt("fps",8)).put("status",a.optBoolean("status"));
                     JSONObject movie=new JSONObject().put("tool","project_timelapse").put("args",args);
                     long until=System.nanoTime()+55000000000L;
                     String state=execute(t,movie,images);
@@ -249,6 +274,12 @@ final class SculptClient {
                 case "sculpt_status": {
                     JSONObject context = new JSONObject(execute(t,new JSONObject().put("tool","sculpt_context")
                         .put("args",new JSONObject().put("offset",a.optInt("offset",0))),images));
+                    JSONObject review=context.optJSONObject("review");
+                    if(review!=null){
+                        Set<String> missing=new TreeSet<>(REQUIRED);
+                        if(review.optString("version").equals(deliveredVersion))missing.removeAll(delivered);
+                        review.put("missing_on_client",new JSONArray(missing));
+                    }
                     if(a.optBoolean("compact")){
                         context.remove("parts");context.remove("references");context.remove("history");
                     }
@@ -296,11 +327,14 @@ final class SculptClient {
                 inspect=Set.of("frame_pick","sculpt_sections").contains(tool);
                 if(inspect||tool.equals("sculpt_stage")||tool.equals("sculpt_trial"))
                     check(steps.length()==1&&!compare,"Inspect, resolve trials and change stages separately");
+                if(tool.equals("sculpt_stage") && step.has("args") && step.getJSONObject("args").has("receipt"))
+                    check(expected!=null&&expected.equals(deliveredVersion)&&delivered.containsAll(REQUIRED),
+                        "Inspect missing_on_client neutral views of the same version before advancing");
                 if(tool.equals("sculpt_trial")&&"begin".equals(step.getJSONObject("args").optString("action")))checkpoint=true;
-                if(Set.of("sculpt_move","sculpt_merge_copy","sculpt_lid").contains(tool))
+                if(Set.of("mane_guide","sculpt_landmark","sculpt_move","sculpt_merge_copy","sculpt_lid").contains(tool))
                     check(expected!=null,"Use expected_version from sculpt_status.review");
                 check(!tool.equals("project_timelapse"),"Use sculpt_timelapse explicitly");
-                if (tool.contains("merge") || tool.contains("remesh") || tool.contains("boolean") ||
+                if (tool.equals("mane_guide") || tool.contains("merge") || tool.contains("remesh") || tool.contains("boolean") ||
                     tool.equals("part_delete") || tool.equals("sculpt_stage")) checkpoint=true;
             }
             if (checkpoint) check(catalog.containsKey("sculpt_checkpoint"),"Checkpoint unavailable");
@@ -330,13 +364,14 @@ final class SculptClient {
                 long before = System.nanoTime();
                 // Intermediate images are replaced by the final review.
                 String text = execute(t,step,inspect?images:new JSONArray());
-                last.put("completed",i+1).put("version",expected).put("phase","confirmed");
+                JSONObject state=structured;
+                last.put("completed",i+1).put("version",state==null?expected:state.optString("version")).put("phase","confirmed");
                 persist();
                 if (mode.equals("progress") && i+1==steps.length()/2) {
                     last.put("phase","midpoint");
                     report.put("after_step_"+(i+1),execute(t,capture,images));
                 }
-                results.put(new JSONObject().put("state",structured).put("tool",step.getString("tool")).put("ms",(System.nanoTime()-before)/1000000)
+                results.put(new JSONObject().put("state",state).put("tool",step.getString("tool")).put("ms",(System.nanoTime()-before)/1000000)
                     .put("text",text.length()>3000?text.substring(0,3000)+" [truncated]":text));
             }
             if(!inspect){
@@ -351,8 +386,15 @@ final class SculptClient {
             if (report.has("progress")) {
                 last.put("stopped",true);
                 if (pendingId!=null) last.put("uncertain_rpc",pendingId).put("unknown",true);
-                else last.put("finished",true);
+                else {
+                    last.put("finished",true);
+                    if("step".equals(last.optString("phase")) && !(reason!=null && reason.startsWith("Tool failed:")))
+                        last.put("unknown",true);
+                }
                 try { persist(); } catch(Exception e) { unreadable=true;report.put("journal_error",true); }
+            }
+            if(last!=null && report.has("progress") && "review".equals(last.optString("phase"))){
+                report.put("edits_confirmed",last.optInt("completed")).put("retry_review_only",true);
             }
             report.put("error",reason==null?"Failed":reason.substring(0,Math.min(500,reason.length())))
                 .put("next","Check sculpt_status and the scene before continuing. Never replay an uncertain edit.");

@@ -107,3 +107,27 @@ Run `bash build.sh` on Linux with the Android SDK/NDK and Go installed. The Go t
 With the matching local SculptForge build, use **sculpt_timelapse** on explicit request to publish an H.264 movie in Movies/SculptForge. Default `{"seconds":15}` fits the whole recorded interval into 450 frames. For all edits at adjustable speed use `{"seconds":0,"fps":8}`. Poll `{"status":true}` while running. Only a saved response confirms publication.
 
 **sculpt_review** supports recent=1..3 for captured edits, or center and radius for a focused review. **sculpt_batch** accepts capture=compare or progress with one view and optional checkpoint=true. Changing stage or a destructive merge/remesh/boolean/part_delete requests a recovery copy automatically. [Recording, limits and examples](https://github.com/Sheidy007/SculptForge/blob/ai-sculpt-session/android/PROJECT_FILM.md).
+
+### Guarded sculpt session (0.7)
+
+Use the matching SculptForge ai-sculpt-session build. Get `sculpt_status` first. Pass
+`review.version` as `expected_version` on the batch and `active_id` as
+`expected_part_id` on each targeted step. Request `compact:true` for a short status.
+Inspect `sculpt_help` by exact name before changing a part.
+
+* For strict review, request `neutral:true,sheet:true` with three sets of views,
+  `front left right`, `three_quarter back top` and `bottom`. Use the tile's own
+  normalized coordinates in a single `frame_pick` step. Only an unobstructed hit
+  provides a `pick_id` for `sculpt_move`.
+* Run `sculpt_trial` begin, one edit, inspection and accept or reject in separate
+  requests. Supply the returned trial_id to resolve it. Recheck the visible scene
+  after any manual change. The checkpoint is a separate recovery project.
+* `sculpt_stage` is a separate decision. Strict advancement requires seven full
+  neutral directions of the same version received by this service, the receipt,
+  verified, worst, next_edit and note. Reinspect after a service restart.
+* The private journal retains up to 128 recent batches. Duplicate IDs return
+  progress without executing. After an uncertain result inspect status and the model.
+  If only capture failed, use sculpt_review. Do not resend the edit under a new ID.
+* Only when requested, sculpt_timelapse with seconds=15 publishes 450 frames.
+  accepted_only excludes rejected and unresolved trial candidates. Set seconds=0
+  and fps=1..30 for one output frame per included image.
