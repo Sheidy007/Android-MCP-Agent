@@ -132,6 +132,7 @@ public final class SculptClientTest {
         check(new JSONObject(watcher.run("sculpt_review",watch,feed)).getJSONArray("images").length()==1);
         check(new JSONObject(watcher.run("sculpt_review",watch.put("views","right"),feed)).getJSONArray("images").length()==1);
         check(new JSONObject(watcher.run("sculpt_review",new JSONObject(),feed)).getJSONArray("images").length()==3);
+        check(new JSONObject(watcher.run("sculpt_help",new JSONObject().put("query","@"),feed)).getString("message").split(" ").length==15);
         check(watcher.run("sculpt_help",new JSONObject().put("query","@observe"),feed).contains("reference_compare"));
         JSONObject boards=new JSONObject().put("references","0 1").put("zoom",2);
         check(new JSONObject(watcher.run("sculpt_review",boards,feed)).getJSONArray("images").length()==2);

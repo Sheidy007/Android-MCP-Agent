@@ -132,21 +132,20 @@ final class SculptClient {
     // Intents are discovery only. Never infer a mutating command from a vague request.
     private static final String[] ROUTES={
         "@observe sculpt_context reference_list reference_compare viewport_multiview",
-        "@inspect surface_contact frame_pick surface_pick sculpt_sections mesh_info",
-        "@create reference_add reference_calibrate reference_pair reference_hull part_primitive sculpt_loft",
-        "@reshape sculpt_pin sculpt_handles sculpt_move surface_fit transform",
-        "@sculpt stroke stroke_sequence stroke_reference brush_create brush_set_alpha sculpt_trial",
-        "@select part_list part_select part_solo mask_lasso mask_by_facegroup",
+        "@inspect frame_pick surface_pick surface_contact sculpt_sections uv_sheet view_closeup",
+        "@create part_append sculpt_loft reference_add reference_set reference_calibrate reference_hull sculpt_lid tube_from_curve",
+        "@reshape sculpt_pin sculpt_handles sculpt_move surface_fit transform deform_relax",
+        "@sculpt stroke stroke_reference stroke_sequence brush_create brush_save brush_load brush_use brush_set_alpha",
+        "@select part_select part_visibility part_solo part_show_all mask_clear mask_lasso mask_by_facegroup mask_invert",
         "@separate part_detach part_bisect part_split_groups part_split_masked",
-        "@combine part_join_copy sculpt_merge_copy curve_bridge part_boolean",
-        "@refine sculpt_branch workspace_trim mesh_check mesh_fix remesh qremesh subdivide",
-        "@detail surface_pattern detail_pass layer_add layer_set_weight",
-        "@paint uv_auto uv_unwrap uv_sheet texture_views texture_project texture_import",
-        "@material material_recipe texture_channels texture_map_import mesh_maps",
-        "@rig skeleton_bind skeleton_weight skeleton_pose skeleton_clip face_shapes_generate",
-        "@checkpoint sculpt_brief sculpt_stage sculpt_checkpoint sculpt_trial save_project",
-        "@validate mesh_check asset_check uv_info skeleton_info",
-        "@finish mesh_check uv_info view_turntable save_project export_glb project_timelapse"
+        "@combine sculpt_merge_copy part_join_copy curve_bridge part_boolean solidify",
+        "@refine sculpt_branch workspace_trim remesh qremesh mesh_fix subdiv_divide subdiv_level dyntopo micro_divide",
+        "@detail surface_pattern detail_pass layer_add layer_set_weight micro_noise mane_lock mane_guide",
+        "@paint uv_auto uv_unwrap uv_pack texture_views texture_project texture_import texture_create",
+        "@material material_recipe texture_channels texture_map_import mesh_maps bake micro_bake displace_map",
+        "@validate asset_check mesh_check uv_info skeleton_info mesh_info",
+        "@checkpoint sculpt_checkpoint sculpt_trial sculpt_stage sculpt_brief sculpt_card sculpt_landmark",
+        "@finish save_project export_glb export_lods texture_export skeleton_bind skeleton_weight skeleton_clip skeleton_pose"
     };
 
     private String survey(Transport t,JSONObject a,JSONArray images) throws Exception {
@@ -248,6 +247,13 @@ final class SculptClient {
         String query = a.getString("query").trim().toLowerCase(Locale.ROOT);
         check(!query.isEmpty(),"Give a tool name or substring");
         if(query.startsWith("@")){
+            // Preserve the old discovery query without advertising a nonexistent alias.
+            if(query.equals("@rig")){
+                JSONArray hits=new JSONArray();
+                for(String tool:List.of("skeleton_bind","skeleton_weight","skeleton_pose","skeleton_clip","face_shapes_generate"))
+                    if(catalog.containsKey(tool))hits.put(tool);
+                return hits.toString();
+            }
             StringJoiner names=new StringJoiner(" ");
             for(String line:ROUTES){
                 String[] keys=line.split(" ");

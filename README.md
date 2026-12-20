@@ -177,3 +177,5 @@ A brief success returns ["ok", active_id, version] and the preview. Use full out
 Use sculpt_review with watch=true, wait_ms=3000 and timing=true. After the first preview, an identical request waits for a new scene revision in one RPC on mcp.13. No image is returned on unchanged timeout. Older builds retain bounded polling. Reissue the watch after each reply. This is a long poll, not a continuous video feed.
 
 On sculpt_status only, start_if_closed=true allows one explicit activity launch if the provider reports that its listener is unavailable. Android may defer the activity until unlock. No lock settings are changed and no edit is replayed.
+
+Build 39 aligns the 15 advertised task groups with executable commands. The legacy @rig lookup remains available through sculpt_help.

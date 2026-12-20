@@ -3,6 +3,7 @@ package mobilebridge
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 )
@@ -43,5 +44,17 @@ func TestWorkspaceRoutes(t *testing.T) {
 	stop := strings.Replace(ok, "true", "false", 1)
 	if shortAcknowledgement(stop) != stop {
 		t.Fatal("lost progress")
+	}
+}
+
+func TestWorkspaceHelpMatchesSchema(t *testing.T) {
+	source, err := os.ReadFile("../app/src/main/java/dev/local/mcpagent/SculptClient.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range workflows {
+		if !strings.Contains(string(source), `"@`+w.name+" "+w.commands+`"`) {
+			t.Fatalf("Android help for %s differs from MCP schema", w.name)
+		}
 	}
 }
